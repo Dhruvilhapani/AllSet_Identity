@@ -1,4 +1,4 @@
-"""db/004_permissions.sql and db/005_seed_permissions.sql against real Postgres.
+"""db/004_permissions.sql, db/005_seed_permissions.sql and db/006_tenancy.sql against real Postgres.
 
 The rest of the suite mocks Supabase at the HTTP boundary, so this is where the
 SQL itself is proven: the seed reproduces the JSON the equivalence test checks,
@@ -16,7 +16,7 @@ from itertools import combinations
 
 import pytest
 
-from app.permissions.catalogue import load_manifests, seed_snapshot
+from app.permissions.catalogue import ALLSET_TENANT_ID, load_manifests, seed_snapshot
 from app.permissions.compat import legacy_flags
 from app.permissions.snapshot import Snapshot
 
@@ -55,7 +55,8 @@ def snapshot_json(db):
 
 
 def snapshot(db):
-    return Snapshot.from_json(snapshot_json(db))
+    """AllSet's policy: every role and grant in these tests is AllSet's."""
+    return Snapshot.from_json(snapshot_json(db)).policy(ALLSET_TENANT_ID)
 
 
 def users(db):
@@ -65,7 +66,7 @@ def users(db):
 # ── The seed ─────────────────────────────────────────────────────────────────
 
 def test_the_database_resolves_every_role_set_like_the_seed_json(db):
-    from_db, from_json = snapshot(db), Snapshot.from_json(seed_snapshot())
+    from_db, from_json = snapshot(db), Snapshot.from_json(seed_snapshot()).policy(ALLSET_TENANT_ID)
     assert set(from_db.services) == set(from_json.services)
     roles = list(from_json.roles)
     for size in range(len(roles) + 1):
@@ -90,7 +91,9 @@ def test_desk_is_backfilled_from_team_members_role(db):
     assert roster[TECH]['attributes'] == {}   # team_members.role 'tech' is not a desk
 
 
-def test_rerunning_004_and_005_changes_nothing(db, database_url):
+def test_rerunning_005_and_006_changes_nothing(db, database_url):
+    """Once 006 is applied, 005 and 006 are the files to re-run; 004's
+    functions are the single-organisation ones 006 replaces."""
     from tests.db.conftest import ROOT
 
     def state():
@@ -101,8 +104,8 @@ def test_rerunning_004_and_005_changes_nothing(db, database_url):
 
     before = state()
     with db.cursor() as cur:
-        cur.execute((ROOT / 'db' / '004_permissions.sql').read_text(encoding='utf-8'))
         cur.execute((ROOT / 'db' / '005_seed_permissions.sql').read_text(encoding='utf-8'))
+        cur.execute((ROOT / 'db' / '006_tenancy.sql').read_text(encoding='utf-8'))
     assert state() == before
 
 
@@ -173,7 +176,8 @@ def test_grant_edits_are_checked(db):
 
 
 def test_a_grant_edit_replaces_the_matrix_bumps_the_version_and_audits(db):
-    grants = one(db, "select identity_service_grants_json(id) from identity_services where key = 'cms'")
+    grants = one(db, "select identity_service_grants_json(id, %s) from identity_services where key = 'cms'",
+                 ALLSET_TENANT_ID)
     grants['viewer']['media']['update'] = ['all']
     assert one(db, "select identity_set_service_grants('cms', %s::jsonb, 1, %s)", json.dumps(grants), ADMIN) == 2
     assert snapshot(db).resolve(['viewer'])['cms'].permissions['media']['update'] == ['all']
@@ -240,7 +244,7 @@ def test_the_audit_log_is_append_only_even_for_the_service_role(db):
     q(db, 'set local role service_role')
     raises(db, '42501', 'update identity_audit_log set action = action')
     raises(db, '42501', 'delete from identity_audit_log')
-    assert one(db, 'select identity_user_role_keys(%s)', ADMIN) == ['admin']
+    assert one(db, 'select identity_user_role_keys(%s, %s)', ADMIN, ALLSET_TENANT_ID) == ['admin']
 
 
 def test_the_api_roles_cannot_read_the_policy(db):

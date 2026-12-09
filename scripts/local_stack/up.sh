@@ -22,7 +22,7 @@ docker run -d --name idlocal-pg --network idlocal -e POSTGRES_PASSWORD=local -p 
 until docker exec idlocal-pg pg_isready -U postgres >/dev/null 2>&1; do sleep 1; done
 sleep 2
 for f in tests/db/supabase_stub.sql db/001_schema.sql db/002_access_token_hook.sql db/003_revoke_sessions.sql \
-         tests/db/existing_roster.sql db/004_permissions.sql db/005_seed_permissions.sql; do
+         tests/db/existing_roster.sql db/004_permissions.sql db/005_seed_permissions.sql db/006_tenancy.sql; do
   docker exec -i idlocal-pg psql -U postgres -v ON_ERROR_STOP=1 -q -X -o /dev/null < "$REPO/$f" 2>&1 | grep -v NOTICE || true
 done
 

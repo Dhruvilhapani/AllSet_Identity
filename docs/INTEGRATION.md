@@ -135,8 +135,15 @@ POST {IDENTITY_SERVICE_URL}/v1/introspect
 X-Allset-Service-Key: <IDENTITY_SERVICE_KEY>
 Content-Type: application/json
 
-{"token": "<the user's access token, without the 'Bearer ' prefix>"}
+{"token": "<the user's access token, without the 'Bearer ' prefix>",
+ "org": "<the X-AllSet-Org header of the incoming request, unchanged; omit when absent>"}
 ```
+
+`org` names the organisation the request acts in. Every browser app sends the
+active organisation in an `X-AllSet-Org` header; forward it as it came, and
+include it in your cache key (`token` alone is no longer enough). Without it,
+Identity answers for the user's default organisation, which for everyone today
+is AllSet.
 
 ### Response for a valid token
 
@@ -147,6 +154,15 @@ Content-Type: application/json
   "email": "someone@allset.in",
   "full_name": "Some One",
   "phone": "+91 98765 43210",
+  "is_platform_admin": false,
+  "orgs": [{"id": "a1150000-0000-4000-8000-000000000001", "slug": "allset", "name": "AllSet"}],
+  "org": {
+    "id": "a1150000-0000-4000-8000-000000000001", "slug": "allset", "name": "AllSet",
+    "features": ["ask_allset", "call_transcription", "consultation_agent", "deals", "instagram",
+                 "morning_briefs", "properties_catalogue"],
+    "via_platform": false
+  },
+  "org_error": null,
   "roles": ["presales", "viewer"],
   "role_labels": ["Pre-sales", "Viewer"],
   "is_active": true,
@@ -188,6 +204,21 @@ in that service. The `unrestricted_leads` / `own_*` and CMS `can_*` flags are
 
 `user_id` is the stable Supabase UUID. Key your own records on it rather than on
 email.
+
+**Organisations.** `roles`, `apps` and their `attributes` are the user's in
+`org`, the organisation the request acts in. Take your tenant from `org.id`,
+never from the header you forwarded, and scope every query and write to it.
+`org.features` lists what that organisation has switched on; a feature tied to
+a whole service (`consultation_agent`, `properties_catalogue` for the CMS)
+already shows as `access: false` when it is off. `orgs` is what an
+organisation switcher offers. `via_platform: true` means AllSet platform staff
+opened an organisation they are not a member of, as its superuser: log those
+requests.
+
+When the user may not act in the organisation asked for, `org` is null,
+`org_error` says why (`not_a_member`, `org_suspended`, `no_membership`) and
+every app is `access: false`. Answer **403**: the browser should forget its
+stored organisation and reload.
 
 ### Response for an invalid, expired or deactivated token
 

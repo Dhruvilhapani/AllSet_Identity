@@ -219,7 +219,7 @@ def test_token_without_app_metadata_resolves_to_no_access(
     """A token minted before the Custom Access Token Hook was registered, or for
     an auth.users row with no profile. Must fail closed rather than default to
     something permissive."""
-    token = make_token(include_app_metadata=False)
+    token = make_token(include_app_metadata=False, in_roster=False)
     body = introspect(client, token, service_headers).json()
     assert body['active'] is False
     assert body['roles'] == []

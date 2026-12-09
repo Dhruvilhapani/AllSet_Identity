@@ -13,7 +13,7 @@ from itertools import combinations
 import pytest
 
 from app import capabilities
-from app.permissions.catalogue import seed_snapshot
+from app.permissions.catalogue import ALLSET_TENANT_ID, seed_snapshot
 from app.permissions.payload import build_apps
 from app.permissions.snapshot import Snapshot
 
@@ -37,7 +37,8 @@ def legacy_view(apps: dict) -> dict:
 
 @pytest.fixture(scope='module')
 def snapshot():
-    return Snapshot.from_json(seed_snapshot())
+    """AllSet's policy: the seed roles and grants are AllSet's organisation."""
+    return Snapshot.from_json(seed_snapshot()).policy(ALLSET_TENANT_ID)
 
 
 def test_every_legal_role_set_resolves_to_the_old_flags(snapshot):
