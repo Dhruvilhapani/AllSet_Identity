@@ -250,6 +250,7 @@ rather than stubbed.
    db/003_revoke_sessions.sql
    db/004_permissions.sql      (the identity_* permission tables and functions)
    db/005_seed_permissions.sql (initial roles, catalogues and grants)
+   db/006_tenancy.sql          (organisations; AllSet owns everything above)
    ```
    `001`-`003` add `user_profiles`, alongside the 14 tables the leads schema
    already has, plus `identity_set_updated_at()`, `custom_access_token_hook()`
@@ -260,7 +261,26 @@ rather than stubbed.
    existing role assignments and Broker Tools desks.
 
    All of these are safe to re-run. `005` never overwrites a catalogue a
-   service has pushed or grants an admin has edited.
+   service has pushed or grants an admin has edited. Once `006` is applied,
+   re-run only `005` and `006`: `006` replaces `004`'s functions with ones
+   that take the organisation, and a re-run of `004` would bring the old ones
+   back.
+
+   **Organisations (`006`).** On an existing project, apply `006` **before**
+   deploying the code that needs it: that code refuses a snapshot without
+   organisations (introspect answers 503), while the running version keeps
+   working after `006` because the snapshot still carries the fields it reads
+   and every changed function defaults to AllSet. `006` creates AllSet
+   (`a1150000-0000-4000-8000-000000000001`, the same in every environment),
+   makes every existing user a member with AllSet as their default, and gives
+   AllSet every existing role, grant and desk and every feature. Rehearsed on
+   a restored dev dump: about half a second, and every user's access resolved
+   identically before and after.
+
+   Platform staff, who may open any organisation, are set only from the SQL
+   editor, never through the API:
+   `select identity_set_platform_admin('<user id>', true, '<your user id>');`
+   (audited as `user.platform_admin`).
 
    **On an existing project** (dev or prod, which have separate Supabase
    projects): apply `004`, then `005`, then re-apply `002` (it now stamps the

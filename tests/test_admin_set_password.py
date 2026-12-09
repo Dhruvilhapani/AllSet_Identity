@@ -12,7 +12,7 @@ import pytest
 import respx
 from httpx import Response
 
-from tests.conftest import SUPABASE_URL
+from tests.conftest import SUPABASE_URL, roster_user
 
 ADMIN_USERS_URL = f'{SUPABASE_URL}/auth/v1/admin/users'
 PROFILES_URL = f'{SUPABASE_URL}/rest/v1/user_profiles'
@@ -22,6 +22,13 @@ USER_ID = '11111111-2222-3333-4444-555555555555'
 OTHER_ID = '99999999-8888-7777-6666-555555555555'
 
 GOOD_PASSWORD = 'a-long-enough-password'
+
+
+
+@pytest.fixture(autouse=True)
+def other_is_a_member(policy_snapshot):
+    """Admins act only on members of their organisation."""
+    policy_snapshot.users[OTHER_ID] = roster_user(OTHER_ID, roles=['viewer'], email='other@allset.in')
 
 
 def profile_row(user_id=OTHER_ID, email='other@allset.in'):

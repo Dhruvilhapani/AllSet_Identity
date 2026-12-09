@@ -25,11 +25,19 @@ router = APIRouter(tags=['introspect'])
 
 class IntrospectRequest(BaseModel):
     token: str = Field(min_length=1, description='A Supabase access token')
+    org: str | None = Field(
+        default=None,
+        description='The organisation the request acts in: forward the X-AllSet-Org header unchanged. '
+                    "Omitted, it is the user's default organisation.",
+    )
 
 
 @router.post('/introspect', dependencies=[Depends(require_service_key)])
 def introspect(payload: IntrospectRequest) -> dict:
-    """Resolve a token into identity and per-app capabilities.
+    """Resolve a token into identity and per-app capabilities in one organisation.
+
+    `org` is null, with `org_error` saying why and every app denied, when the
+    user may not act in the organisation asked for (or belongs to none).
 
     Always returns HTTP 200. An invalid, expired or deactivated token comes back
     as `{"active": false}` rather than an error status, so a consumer can tell
@@ -50,7 +58,8 @@ def introspect(payload: IntrospectRequest) -> dict:
             'apps': inactive_apps(snapshot),
         }
 
-    return build_payload(snapshot, identity_from_claims(snapshot, claims))
+    requested_org = (payload.org or '').strip() or None
+    return build_payload(snapshot, identity_from_claims(snapshot, claims), requested_org)
 
 
 @router.get('/introspect/health', status_code=status.HTTP_200_OK)

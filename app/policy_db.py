@@ -85,29 +85,41 @@ def select(table: str, params: dict[str, str]) -> list[dict]:
 
 
 # ── The calls the API makes ──────────────────────────────────────────────────
+# Roles, role assignments, attributes and grants belong to one organisation,
+# named by tenant_id on every call.
 
-def set_user_roles(user_id: str, roles: list[str], *, actor: str | None) -> list[str]:
-    return rpc('identity_set_user_roles', p_user_id=user_id, p_role_keys=roles, p_actor=actor)
+def add_member(tenant_id: str, user_id: str, *, actor: str | None) -> bool:
+    """True when the membership is new."""
+    return rpc('identity_add_member', p_tenant_id=tenant_id, p_user_id=user_id, p_actor=actor)
 
 
-def set_user_attributes(user_id: str, service: str, values: dict[str, str], *, actor: str | None) -> dict:
+def set_user_roles(tenant_id: str, user_id: str, roles: list[str], *, actor: str | None) -> list[str]:
+    return rpc('identity_set_user_roles', p_user_id=user_id, p_role_keys=roles, p_actor=actor,
+               p_tenant_id=tenant_id)
+
+
+def set_user_attributes(tenant_id: str, user_id: str, service: str, values: dict[str, str], *,
+                        actor: str | None) -> dict:
     return rpc('identity_set_user_attributes', p_user_id=user_id, p_service=service,
-               p_values=values, p_actor=actor)
+               p_values=values, p_actor=actor, p_tenant_id=tenant_id)
 
 
-def upsert_role(key: str, label: str, description: str, priority: int,
+def upsert_role(tenant_id: str, key: str, label: str, description: str, priority: int,
                 exclusive_group: str | None, *, actor: str | None) -> dict:
     return rpc('identity_upsert_role', p_key=key, p_label=label, p_description=description,
-               p_priority=priority, p_exclusive_group=exclusive_group, p_actor=actor)
+               p_priority=priority, p_exclusive_group=exclusive_group, p_actor=actor,
+               p_tenant_id=tenant_id)
 
 
-def delete_role(key: str, *, actor: str | None) -> None:
-    rpc('identity_delete_role', p_key=key, p_actor=actor)
+def delete_role(tenant_id: str, key: str, *, actor: str | None) -> None:
+    rpc('identity_delete_role', p_key=key, p_actor=actor, p_tenant_id=tenant_id)
 
 
-def set_service_grants(service: str, grants: dict, *, expected_version: int, actor: str | None) -> int:
+def set_service_grants(tenant_id: str, service: str, grants: dict, *, expected_version: int,
+                       actor: str | None) -> int:
     return rpc('identity_set_service_grants', p_service=service, p_grants=grants,
-               p_expected_version=expected_version, p_actor=actor, p_allow_system=False)
+               p_expected_version=expected_version, p_actor=actor, p_allow_system=False,
+               p_tenant_id=tenant_id)
 
 
 def register_service(key: str, name: str, description: str, *, actor: str | None) -> None:
@@ -145,9 +157,12 @@ def list_service_keys(service: str) -> list[dict]:
     })
 
 
-def list_audit(*, target_type: str | None = None, target_key: str | None = None,
+def list_audit(tenant_id: str, *, target_type: str | None = None, target_key: str | None = None,
                actor_email: str | None = None, before_id: int | None = None, limit: int = 100) -> list[dict]:
-    params = {'select': '*', 'order': 'id.desc', 'limit': str(min(max(limit, 1), 500))}
+    """One organisation's entries, plus the platform-wide ones (services, keys,
+    manifests) that every organisation's admins see today."""
+    params = {'select': '*', 'order': 'id.desc', 'limit': str(min(max(limit, 1), 500)),
+              'or': f'(tenant_id.eq.{tenant_id},tenant_id.is.null)'}
     if target_type:
         params['target_type'] = f'eq.{target_type}'
     if target_key:

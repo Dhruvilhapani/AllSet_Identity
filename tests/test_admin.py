@@ -13,7 +13,7 @@ import pytest
 import respx
 from httpx import Response
 
-from tests.conftest import SUPABASE_URL
+from tests.conftest import ALLSET, SUPABASE_URL, membership, roster_user
 
 ADMIN_USERS_URL = f'{SUPABASE_URL}/auth/v1/admin/users'
 RECOVER_URL = f'{SUPABASE_URL}/auth/v1/recover'
@@ -23,6 +23,7 @@ PROFILES_URL = f'{SUPABASE_URL}/rest/v1/user_profiles'
 REVOKE_URL = f'{SUPABASE_URL}/rest/v1/rpc/identity_revoke_user_sessions'
 # Roles are written only through this function (db/004_permissions.sql).
 SET_ROLES_URL = f'{SUPABASE_URL}/rest/v1/rpc/identity_set_user_roles'
+ADD_MEMBER_URL = f'{SUPABASE_URL}/rest/v1/rpc/identity_add_member'
 
 USER_ID = '11111111-2222-3333-4444-555555555555'
 OTHER_ID = '99999999-8888-7777-6666-555555555555'
@@ -45,6 +46,18 @@ def auth_header(token):
     return {'Authorization': f'Bearer {token}'}
 
 
+@pytest.fixture(autouse=True)
+def other_is_a_member(policy_snapshot):
+    """The person the admin acts on is an AllSet member holding viewer, like
+    profile_row(). Admin endpoints treat anyone else as not found."""
+    policy_snapshot.users[OTHER_ID] = roster_user(OTHER_ID, roles=['viewer'], email='other@allset.in',
+                                                  full_name='Other Person')
+
+
+def _entry(snapshot, user_id):
+    return snapshot.users.setdefault(user_id, roster_user(user_id, memberships=[], email='other@allset.in'))
+
+
 def mock_set_roles(snapshot, status_code=200, body=None):
     """identity_set_user_roles. On success it records the roles in the
     roster, as the reload after a real write would."""
@@ -53,13 +66,22 @@ def mock_set_roles(snapshot, status_code=200, body=None):
             return Response(status_code, json=body)
         sent = json.loads(request.content)
         roles = sorted(set(sent['p_role_keys']))
-        entry = snapshot.users.setdefault(sent['p_user_id'], {
-            'user_id': sent['p_user_id'], 'email': 'other@allset.in', 'full_name': '',
-            'phone': '', 'is_active': True, 'attributes': {},
-        })
-        entry['roles'] = roles
+        for held in _entry(snapshot, sent['p_user_id'])['memberships']:
+            if held['tenant_id'] == sent['p_tenant_id']:
+                held['roles'] = roles
         return Response(200, json=roles)
     return respx.post(SET_ROLES_URL).mock(side_effect=handler)
+
+
+def mock_add_member(snapshot):
+    """identity_add_member, recording the membership in the roster."""
+    def handler(request):
+        sent = json.loads(request.content)
+        held = _entry(snapshot, sent['p_user_id'])['memberships']
+        if not any(m['tenant_id'] == sent['p_tenant_id'] for m in held):
+            held.append(membership(tenant=sent['p_tenant_id']))
+        return Response(200, json=True)
+    return respx.post(ADD_MEMBER_URL).mock(side_effect=handler)
 
 
 # ── The guard ────────────────────────────────────────────────────────────────
@@ -236,6 +258,7 @@ def test_tech_can_demote_an_admin(client, make_token, jwks_mock, policy_snapshot
     respx.get(PROFILES_URL).mock(
         return_value=Response(200, json=[profile_row(user_id=OTHER_ID, roles=['admin'])])
     )
+    policy_snapshot.users[OTHER_ID]['memberships'][0]['roles'] = ['admin']
     mock_set_roles(policy_snapshot)
     respx.post(REVOKE_URL).mock(return_value=Response(204))
 
@@ -267,6 +290,8 @@ def test_creating_a_user_sets_the_admins_password_and_sends_no_email(
     respx.post(PROFILES_URL).mock(
         return_value=Response(201, json=[profile_row(roles=['presales'])])
     )
+    del policy_snapshot.users[OTHER_ID]          # a new person
+    add_member = mock_add_member(policy_snapshot)
     set_roles = mock_set_roles(policy_snapshot)
     recover = respx.post(RECOVER_URL).mock(return_value=Response(200, json={}))
 
@@ -279,7 +304,11 @@ def test_creating_a_user_sets_the_admins_password_and_sends_no_email(
     )
     assert response.status_code == 201
     assert not recover.called
+    # A member of the admin's organisation first, then given the roles there.
+    assert json.loads(add_member.calls.last.request.content) == {
+        'p_tenant_id': ALLSET, 'p_user_id': OTHER_ID, 'p_actor': USER_ID}
     assert json.loads(set_roles.calls.last.request.content)['p_role_keys'] == ['presales']
+    assert json.loads(set_roles.calls.last.request.content)['p_tenant_id'] == ALLSET
     assert response.json()['roles'] == ['presales']
     assert NEW_PASSWORD not in response.text
 
@@ -307,6 +336,8 @@ def test_creating_a_user_who_has_a_supabase_account_sets_their_password(
     )
     revoke = respx.post(REVOKE_URL).mock(return_value=Response(200, text='1'))
     respx.post(PROFILES_URL).mock(return_value=Response(201, json=[profile_row()]))
+    del policy_snapshot.users[OTHER_ID]          # no profile, so no membership yet
+    mock_add_member(policy_snapshot)
     mock_set_roles(policy_snapshot)
 
     response = client.post(

@@ -1,0 +1,10 @@
+{
+  "_comment": "Product features an organisation can have switched on or off. A feature that names a service also decides whether its members can reach that service at all. db/006_tenancy.sql switches every key here on for AllSet; keep the two in step (tests/test_seed_sql.py).",
+  "ask_allset": {"label": "Ask Allset"},
+  "call_transcription": {"label": "Call transcription"},
+  "consultation_agent": {"label": "Consultation Agent", "service": "consultation_agent"},
+  "deals": {"label": "Deals"},
+  "instagram": {"label": "Instagram"},
+  "morning_briefs": {"label": "Morning briefs"},
+  "properties_catalogue": {"label": "Properties catalogue", "service": "cms"}
+}

@@ -63,10 +63,35 @@ def rsa_keypair():
     return {'pem': pem, 'jwk': jwk, 'kid': kid, 'jwks': {'keys': [jwk]}}
 
 
+ALLSET = 'a1150000-0000-4000-8000-000000000001'   # app.permissions.catalogue.ALLSET_TENANT_ID
+
+
+def membership(roles=(), *, tenant=ALLSET, status='active', attributes=None):
+    """One organisation membership, as identity_policy_snapshot() reports it."""
+    return {'tenant_id': tenant, 'status': status, 'roles': list(roles), 'attributes': attributes or {}}
+
+
+def roster_user(user_id, *, roles=(), is_active=True, email='someone@allset.in', full_name='Some One',
+                phone='', attributes=None, memberships=None, is_platform_admin=False,
+                default_tenant_id=ALLSET):
+    """A roster entry as identity_policy_snapshot() reports it. By default a
+    member of AllSet holding `roles`."""
+    if memberships is None:
+        memberships = [membership(roles, attributes=attributes)]
+    return {'user_id': user_id, 'email': email, 'full_name': full_name, 'phone': phone,
+            'is_active': is_active, 'is_platform_admin': is_platform_admin,
+            'default_tenant_id': default_tenant_id, 'memberships': memberships}
+
+
 @pytest.fixture
-def make_token(rsa_keypair):
+def make_token(rsa_keypair, policy_snapshot):
     """Mint an access token shaped exactly like Supabase's, including the
-    app_metadata claim our Custom Access Token Hook writes."""
+    app_metadata claim our Custom Access Token Hook writes.
+
+    Roles come only from the roster, so by default the user is also put on the
+    test roster as an AllSet member holding `roles`. in_roster=False leaves
+    them off, like someone created since the last snapshot refresh; a test can
+    still replace the entry afterwards."""
     from jose import jwt
 
     def _make(
@@ -83,8 +108,14 @@ def make_token(rsa_keypair):
         include_app_metadata=True,
         key=None,
         phone=None,
+        in_roster=True,
     ):
         now = int(time.time())
+        if in_roster:
+            policy_snapshot.users[user_id] = roster_user(
+                user_id, roles=roles or [], is_active=is_active, email=email,
+                full_name=full_name, phone=phone or '',
+            )
         claims = {
             'sub': user_id,
             'email': email,
@@ -155,10 +186,10 @@ def policy_snapshot(monkeypatch):
     """Every test answers from the seeded policy (app/permissions/seed/), with
     no network call.
 
-    The roster starts empty and the load time at 0, so a token's own claims
-    decide its roles, exactly as for a user created after the last refresh.
-    Tests about the roster add entries to `policy_snapshot.users`. A reload
-    (an admin write, or a read an admin acts on) returns this same object.
+    The roster starts empty and the load time at 0. make_token adds the user it
+    mints for; tests about the roster add or replace entries in
+    `policy_snapshot.users` (see roster_user). A reload (an admin write, or a
+    read an admin acts on) returns this same object.
     """
     from app.permissions import cache
     from app.permissions.catalogue import seed_snapshot

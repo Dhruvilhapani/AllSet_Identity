@@ -2,8 +2,8 @@
 
 Introspect reads roles, status, name and phone from the roster in the policy
 snapshot, so a change reaches consumers within a minute instead of when the
-7-day token expires. The token's own claims are only for a user created after
-the snapshot loaded.
+7-day token expires. The token's role claim is never used: it cannot say which
+organisation it is for.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import pytest
 import respx
 from httpx import Response
 
-from tests.conftest import SERVICE_KEY, SUPABASE_URL
+from tests.conftest import SERVICE_KEY, SUPABASE_URL, roster_user
 
 USER_ID = '11111111-2222-3333-4444-555555555555'
 
@@ -25,8 +25,7 @@ def introspect(client, token, key=SERVICE_KEY):
 
 
 def roster_entry(**overrides):
-    return {'user_id': USER_ID, 'email': 'someone@allset.in', 'full_name': 'Some One',
-            'phone': '', 'is_active': True, 'roles': [], 'attributes': {}, **overrides}
+    return roster_user(USER_ID, **overrides)
 
 
 # ── Roster ───────────────────────────────────────────────────────────────────
@@ -68,21 +67,24 @@ def test_name_phone_and_attributes_come_from_the_roster(client, make_token, jwks
 def test_a_user_missing_from_a_newer_snapshot_has_been_deleted(
     client, make_token, jwks_mock, policy_snapshot
 ):
-    token = make_token(roles=['admin'])
+    token = make_token(roles=['admin'], in_roster=False)
     policy_snapshot.loaded_at = time.time() + 3600   # loaded long after the token was issued
     assert introspect(client, token).json()['active'] is False
 
 
-def test_a_user_missing_from_an_older_snapshot_falls_back_to_the_token(
+def test_a_user_missing_from_an_older_snapshot_has_no_organisation_yet(
     client, make_token, jwks_mock, policy_snapshot
 ):
-    """Created after the last refresh: their freshly minted token is the only
-    record this instance has."""
-    token = make_token(roles=['presales'])
+    """Created after the last refresh. The token's roles are not used: they
+    cannot say which organisation they are for, and a guess could hand
+    another organisation's role names to AllSet. Access starts at the next
+    refresh, at most POLICY_CACHE_TTL_SECONDS later."""
+    token = make_token(roles=['presales'], in_roster=False)
     policy_snapshot.loaded_at = time.time() - 3600
     body = introspect(client, token).json()
     assert body['active'] is True
-    assert body['apps']['broker_tools']['own_presales'] is True
+    assert (body['org'], body['org_error'], body['roles']) == (None, 'no_membership', [])
+    assert not any(app['access'] for app in body['apps'].values())
 
 
 def test_the_payload_carries_permissions_for_every_service(client, make_token, jwks_mock):

@@ -23,6 +23,10 @@ APP_RESOURCE = 'app'
 USE_ACTION = 'use'
 ALL_SCOPE = 'all'
 
+# AllSet's organisation, the same id in every environment. db/006_tenancy.sql
+# creates it with this literal and gives it everything that existed before.
+ALLSET_TENANT_ID = 'a1150000-0000-4000-8000-000000000001'
+
 _KEY = re.compile(r'^[a-z][a-z0-9_]{0,62}$')
 _SERVICE_KEY = re.compile(r'^[a-z][a-z0-9_]{1,39}$')
 
@@ -53,6 +57,14 @@ def load_grants() -> dict[str, dict]:
     grants = json.loads((SEED_DIR / 'grants.json').read_text(encoding='utf-8'))
     grants.pop('_comment', None)
     return grants
+
+
+def load_features() -> dict[str, dict]:
+    """feature key -> {label, service?}. A feature naming a service switches
+    access to that whole service."""
+    features = json.loads((SEED_DIR / 'features.json').read_text(encoding='utf-8'))
+    features.pop('_comment', None)
+    return features
 
 
 def validate_manifest(manifest: object) -> None:
@@ -168,7 +180,8 @@ def expand_grants(service_grants: dict, catalogue: dict) -> dict[str, dict[str, 
 
 def seed_snapshot(users: list[dict] | None = None) -> dict:
     """The seed as identity_policy_snapshot() would return it after
-    db/004 and db/005, with the given roster."""
+    db/004-006: AllSet as the one organisation, with every feature on, holding
+    the seed roles and grants, and the given roster."""
     manifests = load_manifests()
     grants = load_grants()
     services = [catalogue_from_manifest(m) for m in manifests.values()]
@@ -178,14 +191,18 @@ def seed_snapshot(users: list[dict] | None = None) -> dict:
             for resource, by_action in by_resource.items():
                 for action, scopes in by_action.items():
                     for scope in scopes:
-                        flat.append({'role': role, 'service': service['key'], 'resource': resource,
-                                     'action': action, 'scope': scope})
+                        flat.append({'tenant_id': ALLSET_TENANT_ID, 'role': role, 'service': service['key'],
+                                     'resource': resource, 'action': action, 'scope': scope})
     return {
+        'organizations': [
+            {'id': ALLSET_TENANT_ID, 'slug': 'allset', 'name': 'AllSet', 'status': 'active',
+             'features': sorted(load_features())},
+        ],
         'services': services,
         'roles': [
-            {'key': r['key'], 'label': r['label'], 'description': r.get('description', ''),
-             'priority': r['priority'], 'is_superuser': bool(r.get('is_superuser', False)),
-             'exclusive_group': r.get('exclusive_group')}
+            {'tenant_id': ALLSET_TENANT_ID, 'key': r['key'], 'label': r['label'],
+             'description': r.get('description', ''), 'priority': r['priority'],
+             'is_superuser': bool(r.get('is_superuser', False)), 'exclusive_group': r.get('exclusive_group')}
             for r in load_roles()
         ],
         'grants': flat,

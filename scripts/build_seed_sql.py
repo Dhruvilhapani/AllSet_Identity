@@ -39,6 +39,9 @@ HEADER = """\
 -- inserted when missing, a service's catalogue only when it has never pushed a
 -- manifest, and its grants only while nobody has edited them (grants_version 0).
 -- So re-running never undoes what admins or deploys have changed since.
+-- Roles land in AllSet's organisation once 006_tenancy.sql is applied, and the
+-- two backfills at the end run only into empty tables, so they cannot reach
+-- another organisation's members.
 """
 
 
@@ -72,7 +75,7 @@ def build() -> str:
     parts.append(
         'insert into public.identity_roles\n'
         '    (key, label, description, priority, is_superuser, exclusive_group)\n'
-        f'values\n{rows}\non conflict (key) do nothing;\n'
+        f'values\n{rows}\non conflict do nothing;\n'
     )
 
     parts.append('\n-- ── Services ' + '─' * 67 + '\n')
@@ -112,21 +115,25 @@ def build() -> str:
     parts.append("""
 -- ── Existing role assignments ────────────────────────────────────────────────
 -- user_profiles.roles was the source of truth before 004; it is a mirror now.
+-- Only on the first run: afterwards the roles are edited in the console.
 insert into public.identity_user_roles (user_id, role_id)
 select p.user_id, r.id
   from public.user_profiles p
   cross join lateral unnest(p.roles) as held(key)
   join public.identity_roles r on r.key = held.key
+ where not exists (select 1 from public.identity_user_roles)
 on conflict do nothing;
 
 -- ── Broker Tools desk, from team_members.role ────────────────────────────────
 -- Broker Tools' auto-assignment, distribution pool, handover and team reports
 -- selected people by team_members.role. They read broker_tools.desk from
 -- identity_user_attribute_values instead, so it starts with the same values.
--- Skipped where team_members does not exist (a fresh project).
+-- Skipped where team_members does not exist (a fresh project), and once any
+-- attribute has been set.
 do $$
 begin
-    if to_regclass('public.team_members') is not null then
+    if to_regclass('public.team_members') is not null
+       and not exists (select 1 from public.identity_user_attributes) then
         insert into public.identity_user_attributes (user_id, attribute_id, value)
         select distinct on (tm.supabase_user_id) tm.supabase_user_id, a.id, tm.role
           from public.team_members tm

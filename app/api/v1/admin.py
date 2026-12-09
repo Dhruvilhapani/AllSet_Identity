@@ -1,6 +1,10 @@
 """Administration: users, roles, services, permissions, keys, audit.
 
-Restricted to holders of identity.console.use (admin, as superuser, and tech).
+Restricted to holders of identity.console.use (admin, as superuser, and tech)
+in the organisation the request acts in (X-AllSet-Org, else the caller's
+default). Users, roles, attributes, grants and the audit trail are that
+organisation's; a user outside it reads as not found. The service catalogue
+and service keys are shared by every organisation.
 These are the operations that need the service-role key, which is the reason
 this service exists as a separate deployable: the key can mint a session for any
 user, so it must live in exactly one place and never in a browser bundle. The
@@ -27,7 +31,7 @@ from app.api.deps import Caller, require_global_admin
 from app.permissions import cache
 from app.permissions.catalogue import APP_RESOURCE
 from app.permissions.payload import build_apps
-from app.permissions.snapshot import InvalidRoles, Snapshot
+from app.permissions.snapshot import InvalidRoles, Policy, Snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -128,23 +132,27 @@ def _fresh() -> Snapshot:
     return cache.refresh()
 
 
-def _validated(snapshot: Snapshot, roles: list[str]) -> list[str]:
+def _validated(policy: Policy, roles: list[str]) -> list[str]:
     try:
-        return snapshot.validate_roles(roles)
+        return policy.validate_roles(roles)
     except InvalidRoles as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
 
-def _roster_roles(snapshot: Snapshot, profile: dict) -> list[str]:
-    entry = snapshot.users.get(str(profile['user_id']))
-    roles = entry['roles'] if entry is not None else (profile.get('roles') or [])
-    return snapshot.known_roles(roles)
+def _membership(snapshot: Snapshot, tenant_id: str, user_id: str) -> dict | None:
+    """The user's membership of the organisation, as the roster has it."""
+    entry = snapshot.users.get(str(user_id)) or {}
+    for membership in entry.get('memberships') or []:
+        if str(membership['tenant_id']) == tenant_id:
+            return membership
+    return None
 
 
-def _profile_response(snapshot: Snapshot, profile: dict) -> dict:
-    roles = _roster_roles(snapshot, profile)
-    entry = snapshot.users.get(str(profile['user_id'])) or {}
-    attributes = entry.get('attributes') or {}
+def _profile_response(snapshot: Snapshot, tenant_id: str, profile: dict) -> dict:
+    policy = snapshot.policy(tenant_id)
+    membership = _membership(snapshot, tenant_id, profile['user_id']) or {}
+    roles = policy.known_roles(membership.get('roles') or [])
+    attributes = membership.get('attributes') or {}
     is_active = profile.get('is_active', True)
     return {
         'user_id': profile['user_id'],
@@ -152,28 +160,34 @@ def _profile_response(snapshot: Snapshot, profile: dict) -> dict:
         'full_name': profile.get('full_name', ''),
         'phone': profile.get('phone', ''),
         'roles': roles,
-        'role_labels': [snapshot.roles[role].label for role in roles],
+        'role_labels': [policy.roles[role].label for role in roles],
         'attributes': attributes,
         'is_active': is_active,
         'created_at': profile.get('created_at'),
-        'apps': build_apps(snapshot, roles, is_active=is_active, attributes=attributes),
+        'apps': build_apps(policy, roles, is_active=is_active, attributes=attributes),
     }
 
 
-def _get_profile(user_id: str) -> dict:
+def _get_member(snapshot: Snapshot, tenant_id: str, user_id: str) -> dict:
+    """The profile of a member of the organisation; anyone else is not found."""
+    if _membership(snapshot, tenant_id, user_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'user not found')
     profile = profiles.get_by_user_id(user_id)
     if profile is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, 'user not found')
     return profile
 
 
-def _active_superusers(snapshot: Snapshot) -> set[str]:
-    return {
-        user_id for user_id, entry in snapshot.users.items()
-        if entry.get('is_active') and any(
-            snapshot.roles[r].is_superuser for r in entry.get('roles') or [] if r in snapshot.roles
-        )
-    }
+def _active_superusers(snapshot: Snapshot, tenant_id: str) -> set[str]:
+    policy = snapshot.policy(tenant_id)
+    found = set()
+    for user_id, entry in snapshot.users.items():
+        membership = _membership(snapshot, tenant_id, user_id)
+        if not (entry.get('is_active') and membership is not None and membership.get('status') == 'active'):
+            continue
+        if any(r in policy.roles and policy.roles[r].is_superuser for r in membership.get('roles') or []):
+            found.add(user_id)
+    return found
 
 
 def _service(snapshot: Snapshot, key: str) -> dict:
@@ -183,10 +197,10 @@ def _service(snapshot: Snapshot, key: str) -> dict:
     raise HTTPException(status.HTTP_404_NOT_FOUND, 'service not found')
 
 
-def _grants_of(snapshot: Snapshot, service_key: str) -> dict:
+def _grants_of(snapshot: Snapshot, tenant_id: str, service_key: str) -> dict:
     """role -> resource -> action -> [scopes] on live items, as the console edits it."""
     grants: dict[str, dict[str, dict[str, list[str]]]] = {}
-    for role, by_service in snapshot.grants.items():
+    for role, by_service in snapshot.policy(tenant_id).grants.items():
         for resource, action, scope in by_service.get(service_key, ()):
             slot = grants.setdefault(role, {}).setdefault(resource, {}).setdefault(action, [])
             slot.append(scope)
@@ -204,9 +218,13 @@ def list_users(
     role: str | None = Query(default=None, description='only users holding this role'),
     service: str | None = Query(default=None, description='only users with access to this service'),
     active: bool | None = Query(default=None),
+    caller: Caller = Depends(require_global_admin),
 ) -> dict:
+    """The organisation's members."""
     snapshot = _fresh()
-    users = [_profile_response(snapshot, profile) for profile in profiles.list_all()]
+    tenant = caller.tenant_id
+    users = [_profile_response(snapshot, tenant, profile) for profile in profiles.list_all()
+             if _membership(snapshot, tenant, profile['user_id']) is not None]
     if role:
         users = [u for u in users if role in u['roles']]
     if service:
@@ -230,7 +248,8 @@ def create_user(
     """
     email = payload.email.strip().lower()
     snapshot = _fresh()
-    roles = _validated(snapshot, payload.roles)
+    tenant = caller.tenant_id
+    roles = _validated(snapshot.policy(tenant), payload.roles)
 
     if profiles.get_by_email(email) is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, 'a user with that email already exists')
@@ -253,16 +272,17 @@ def create_user(
         phone=payload.phone,
         is_active=True,
     )
-    policy_db.set_user_roles(user_id, roles, actor=caller.user_id)
+    policy_db.add_member(tenant, user_id, actor=caller.user_id)
+    policy_db.set_user_roles(tenant, user_id, roles, actor=caller.user_id)
 
-    snapshot = _fresh()
-    return _profile_response(snapshot, {**profile, 'roles': roles})
+    return _profile_response(_fresh(), tenant, profile)
 
 
 @router.get('/users/{user_id}')
-def get_user(user_id: str) -> dict:
-    """One user, with what they can do in every service (effective access)."""
-    return _profile_response(_fresh(), _get_profile(user_id))
+def get_user(user_id: str, caller: Caller = Depends(require_global_admin)) -> dict:
+    """One member, with what they can do in every service (effective access)."""
+    snapshot = _fresh()
+    return _profile_response(snapshot, caller.tenant_id, _get_member(snapshot, caller.tenant_id, user_id))
 
 
 @router.patch('/users/{user_id}')
@@ -279,10 +299,10 @@ def update_profile(
     if not changes:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, 'nothing to update')
 
-    _get_profile(user_id)
+    _get_member(_fresh(), caller.tenant_id, user_id)
     profile = profiles.update(user_id, changes)
     logger.info('%s updated for %s by %s', ', '.join(sorted(changes)), user_id, caller.user_id)
-    return _profile_response(_fresh(), profile)
+    return _profile_response(_fresh(), caller.tenant_id, profile)
 
 
 @router.patch('/users/{user_id}/roles')
@@ -296,20 +316,22 @@ def update_roles(
     roles from the roster rather than the token.
     """
     snapshot = _fresh()
-    roles = _validated(snapshot, payload.roles)
-    profile = _get_profile(user_id)
+    tenant = caller.tenant_id
+    policy = snapshot.policy(tenant)
+    roles = _validated(policy, payload.roles)
+    profile = _get_member(snapshot, tenant, user_id)
 
-    if user_id == caller.user_id and not snapshot.resolve(roles)['identity'].has('console', 'use'):
+    if user_id == caller.user_id and not policy.resolve(roles)['identity'].has('console', 'use'):
         # Changing your own roles must not lock you out of the console.
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             'you cannot remove your own console access; ask another admin to do it',
         )
 
-    policy_db.set_user_roles(user_id, roles, actor=caller.user_id)
+    policy_db.set_user_roles(tenant, user_id, roles, actor=caller.user_id)
     supabase_client.admin_sign_out_everywhere(user_id)
     logger.info('roles updated for %s by %s', user_id, caller.user_id)
-    return _profile_response(_fresh(), profile)
+    return _profile_response(_fresh(), tenant, profile)
 
 
 @router.put('/users/{user_id}/attributes/{service}')
@@ -322,9 +344,10 @@ def set_attributes(
     The console warns when a desk and the presales/sales role disagree; it does
     not stop an admin choosing them separately.
     """
-    _get_profile(user_id)
-    policy_db.set_user_attributes(user_id, service, payload.attributes, actor=caller.user_id)
-    return _profile_response(_fresh(), _get_profile(user_id))
+    tenant = caller.tenant_id
+    profile = _get_member(_fresh(), tenant, user_id)
+    policy_db.set_user_attributes(tenant, user_id, service, payload.attributes, actor=caller.user_id)
+    return _profile_response(_fresh(), tenant, profile)
 
 
 @router.patch('/users/{user_id}/status')
@@ -339,10 +362,10 @@ def update_status(
     if user_id == caller.user_id and not payload.is_active:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, 'you cannot deactivate yourself')
 
-    _get_profile(user_id)
+    snapshot = _fresh()
+    _get_member(snapshot, caller.tenant_id, user_id)
     if not payload.is_active:
-        snapshot = _fresh()
-        if _active_superusers(snapshot) == {user_id}:
+        if _active_superusers(snapshot, caller.tenant_id) == {user_id}:
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
                 'cannot deactivate the last active admin; give another active user the admin role first',
@@ -352,18 +375,18 @@ def update_status(
     if not payload.is_active:
         supabase_client.admin_sign_out_everywhere(user_id)
     logger.info('status for %s set to active=%s by %s', user_id, payload.is_active, caller.user_id)
-    return _profile_response(_fresh(), profile)
+    return _profile_response(_fresh(), caller.tenant_id, profile)
 
 
 @router.post('/users/{user_id}/reset-password', status_code=status.HTTP_202_ACCEPTED)
-def admin_reset_password(user_id: str) -> dict:
+def admin_reset_password(user_id: str, caller: Caller = Depends(require_global_admin)) -> dict:
     """Send a set-password email on a user's behalf.
 
     The admin never sees or chooses the password, which makes this the better of
     the two recovery paths where it works. It needs the emailed link to land
     somewhere, and today it does not — see the note on set_password below.
     """
-    profile = _get_profile(user_id)
+    profile = _get_member(_fresh(), caller.tenant_id, user_id)
     supabase_client.send_recovery_email(profile['email'])
     return {'detail': 'password reset email sent'}
 
@@ -393,7 +416,7 @@ def set_password(
     recovered the account. Resetting your own password therefore signs you out
     too, including the session making this request.
     """
-    _get_profile(user_id)
+    _get_member(_fresh(), caller.tenant_id, user_id)
     supabase_client.admin_set_password(user_id, payload.new_password)
     # Raises if revocation fails, rather than reporting a success that left the
     # old sessions alive. See admin_sign_out_everywhere.
@@ -403,10 +426,14 @@ def set_password(
 
 # ── Roles ────────────────────────────────────────────────────────────────────
 
-def _role_response(snapshot: Snapshot, key: str) -> dict:
-    role = snapshot.roles[key]
-    members = sum(1 for entry in snapshot.users.values() if key in (entry.get('roles') or []))
-    apps = build_apps(snapshot, [key], is_active=True)
+def _role_response(snapshot: Snapshot, tenant_id: str, key: str) -> dict:
+    policy = snapshot.policy(tenant_id)
+    role = policy.roles[key]
+    members = sum(
+        1 for user_id in snapshot.users
+        if key in ((_membership(snapshot, tenant_id, user_id) or {}).get('roles') or [])
+    )
+    apps = build_apps(policy, [key], is_active=True)
     return {
         'key': role.key,
         'label': role.label,
@@ -420,34 +447,37 @@ def _role_response(snapshot: Snapshot, key: str) -> dict:
 
 
 @router.get('/roles')
-def list_roles() -> dict:
+def list_roles(caller: Caller = Depends(require_global_admin)) -> dict:
     snapshot = _fresh()
-    roles = sorted(snapshot.roles.values(), key=lambda r: (r.priority, r.key))
+    policy = snapshot.policy(caller.tenant_id)
+    roles = sorted(policy.roles.values(), key=lambda r: (r.priority, r.key))
     return {
-        'roles': [_role_response(snapshot, role.key) for role in roles],
-        'exclusive_groups': snapshot.exclusive_groups(),
+        'roles': [_role_response(snapshot, caller.tenant_id, role.key) for role in roles],
+        'exclusive_groups': policy.exclusive_groups(),
     }
 
 
 @router.post('/roles', status_code=status.HTTP_201_CREATED)
 def create_role(payload: CreateRoleRequest, caller: Caller = Depends(require_global_admin)) -> dict:
     """A new role, with no grants until an admin ticks the matrix."""
-    if payload.key in _fresh().roles:
+    tenant = caller.tenant_id
+    if payload.key in _fresh().policy(tenant).roles:
         raise HTTPException(status.HTTP_409_CONFLICT, 'a role with that key already exists')
-    policy_db.upsert_role(payload.key, payload.label, payload.description, payload.priority,
+    policy_db.upsert_role(tenant, payload.key, payload.label, payload.description, payload.priority,
                           payload.exclusive_group, actor=caller.user_id)
-    return _role_response(_fresh(), payload.key)
+    return _role_response(_fresh(), tenant, payload.key)
 
 
 @router.patch('/roles/{key}')
 def update_role(key: str, payload: UpdateRoleRequest, caller: Caller = Depends(require_global_admin)) -> dict:
     """Relabel, reprioritise or regroup a role. Its key never changes."""
-    snapshot = _fresh()
-    role = snapshot.roles.get(key)
+    tenant = caller.tenant_id
+    role = _fresh().policy(tenant).roles.get(key)
     if role is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, 'role not found')
     group = role.exclusive_group if payload.exclusive_group is None else (payload.exclusive_group or None)
     policy_db.upsert_role(
+        tenant,
         key,
         payload.label if payload.label is not None else role.label,
         payload.description if payload.description is not None else role.description,
@@ -455,13 +485,13 @@ def update_role(key: str, payload: UpdateRoleRequest, caller: Caller = Depends(r
         group,
         actor=caller.user_id,
     )
-    return _role_response(_fresh(), key)
+    return _role_response(_fresh(), tenant, key)
 
 
 @router.delete('/roles/{key}', status_code=status.HTTP_204_NO_CONTENT)
 def delete_role(key: str, caller: Caller = Depends(require_global_admin)) -> None:
     """Refused while anyone holds the role, and for the superuser role."""
-    policy_db.delete_role(key, actor=caller.user_id)
+    policy_db.delete_role(caller.tenant_id, key, actor=caller.user_id)
     cache.refresh_quietly()
 
 
@@ -520,19 +550,21 @@ def delete_retired_resource(key: str, resource: str, caller: Caller = Depends(re
 
 
 @router.get('/services/{key}/grants')
-def get_grants(key: str, response: Response) -> dict:
-    """One service's whole matrix. The version goes back in If-Match on PUT."""
+def get_grants(key: str, response: Response, caller: Caller = Depends(require_global_admin)) -> dict:
+    """One service's whole matrix for the organisation. The version goes back in
+    If-Match on PUT."""
     snapshot = _fresh()
+    policy = snapshot.policy(caller.tenant_id)
     service = _service(snapshot, key)
     response.headers['ETag'] = f'"{service["grants_version"]}"'
     return {
         'service': key,
         'version': service['grants_version'],
         'editable': not service['is_system'],
-        'grants': _grants_of(snapshot, key),
+        'grants': _grants_of(snapshot, caller.tenant_id, key),
         'roles': [
             {'key': r.key, 'label': r.label, 'is_superuser': r.is_superuser}
-            for r in sorted(snapshot.roles.values(), key=lambda r: (r.priority, r.key))
+            for r in sorted(policy.roles.values(), key=lambda r: (r.priority, r.key))
         ],
     }
 
@@ -551,8 +583,8 @@ def set_grants(
         raise HTTPException(
             status.HTTP_428_PRECONDITION_REQUIRED, 'If-Match with the grants version is required'
         )
-    version = policy_db.set_service_grants(key, payload.grants, expected_version=int(if_match.strip('"')),
-                                           actor=caller.user_id)
+    version = policy_db.set_service_grants(caller.tenant_id, key, payload.grants,
+                                           expected_version=int(if_match.strip('"')), actor=caller.user_id)
     cache.refresh_quietly()
     response.headers['ETag'] = f'"{version}"'
     return {'service': key, 'version': version}
@@ -581,8 +613,9 @@ def revoke_key(key: str, key_id: str, caller: Caller = Depends(require_global_ad
 # ── Audit ────────────────────────────────────────────────────────────────────
 
 @router.post('/audit/search')
-def search_audit(payload: AuditSearchRequest) -> dict:
-    entries = policy_db.list_audit(target_type=payload.target_type, target_key=payload.target_key,
+def search_audit(payload: AuditSearchRequest, caller: Caller = Depends(require_global_admin)) -> dict:
+    entries = policy_db.list_audit(caller.tenant_id, target_type=payload.target_type,
+                                   target_key=payload.target_key,
                                    actor_email=payload.actor_email, before_id=payload.before_id,
                                    limit=payload.limit)
     return {'entries': entries}
