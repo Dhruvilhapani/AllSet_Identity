@@ -93,6 +93,12 @@ def add_member(tenant_id: str, user_id: str, *, actor: str | None) -> bool:
     return rpc('identity_add_member', p_tenant_id=tenant_id, p_user_id=user_id, p_actor=actor)
 
 
+def set_member_status(tenant_id: str, user_id: str, status: str, *, actor: str | None) -> str:
+    """'active' or 'suspended', in this organisation only (db/007)."""
+    return rpc('identity_set_member_status', p_tenant_id=tenant_id, p_user_id=user_id,
+               p_status=status, p_actor=actor)
+
+
 def set_user_roles(tenant_id: str, user_id: str, roles: list[str], *, actor: str | None) -> list[str]:
     return rpc('identity_set_user_roles', p_user_id=user_id, p_role_keys=roles, p_actor=actor,
                p_tenant_id=tenant_id)

@@ -10,16 +10,43 @@ export interface AppBlock {
   attributes: Record<string, string>
 }
 
+export interface OrgSummary {
+  id: string
+  slug: string
+  name: string
+}
+
+export interface ActiveOrg extends OrgSummary {
+  features: string[]
+  via_platform: boolean
+}
+
 export interface IdentityUser {
   active: boolean
   user_id: string
   email: string
   full_name: string
   phone: string
+  is_platform_admin: boolean
+  /** The organisations the switcher offers. */
+  orgs: OrgSummary[]
+  /** The one this session acts in, or null with the reason in org_error. */
+  org: ActiveOrg | null
+  org_error: 'not_a_member' | 'org_suspended' | 'no_membership' | null
+  /** In that organisation. */
   roles: string[]
   role_labels: string[]
   is_active: boolean
   apps: Record<string, AppBlock>
+}
+
+/** GET /admin/me: what the console may offer here. */
+export interface ConsoleMe {
+  org_id: string | null
+  /** Add members, assign roles, edit roles and grants, change logins. */
+  can_manage: boolean
+  /** Also: the shared services and keys, and logins shared with other organisations. */
+  is_platform_admin: boolean
 }
 
 export interface Session {
@@ -38,9 +65,20 @@ export interface AdminUser {
   role_labels: string[]
   /** service -> attribute -> value */
   attributes: Record<string, Record<string, string>>
+  /** The login, in every organisation. */
   is_active: boolean
+  /** In this organisation only. */
+  membership_status: 'active' | 'suspended'
+  /** The login is shared with another organisation: only a platform admin changes it. */
+  in_other_orgs: boolean
   created_at: string | null
   apps: Record<string, AppBlock>
+}
+
+/** POST /admin/users. password_ignored: they already had a login, and only joined. */
+export interface CreatedUser extends AdminUser {
+  membership_added: boolean
+  password_ignored: boolean
 }
 
 export interface Role {

@@ -6,7 +6,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { Badge, Button, Card, ConfirmDialog, ErrorBox, Loading, Modal, Notice, PageHeader, Table,
   TextInput } from '../components/ui'
 import { api } from '../lib/api'
-import { keys, useService, useServices } from '../lib/queries'
+import { keys, useConsoleMe, useService, useServices } from '../lib/queries'
 import type { CreatedKey, ServiceDetail, ServiceKey } from '../lib/types'
 
 const KEY_PATTERN = /^[a-z][a-z0-9_]{1,39}$/
@@ -18,12 +18,14 @@ export function when(value: string | null | undefined): string {
 export function ServicesPage() {
   const services = useServices()
   const [registering, setRegistering] = useState(false)
+  // Every organisation shares the services and their keys: platform admins manage them.
+  const platform = useConsoleMe().data?.is_platform_admin ?? false
 
   return (
     <>
       <PageHeader title="Services"
         description="Every app that relies on AllSet Identity. Each one declares what can be controlled in a manifest it pushes on deploy; who gets what is set on the Permissions page."
-        actions={<Button onClick={() => setRegistering(true)}>Register service</Button>} />
+        actions={platform ? <Button onClick={() => setRegistering(true)}>Register service</Button> : null} />
       <ErrorBox error={services.error} />
       {services.isLoading ? <Loading what="Loading services" /> : (
         <Table head={['Service', 'Key', 'Resources', 'Manifest pushed', 'Status']}>
@@ -95,6 +97,7 @@ export function ServiceDetailPage() {
   const { key = '' } = useParams()
   const service = useService(key)
   const queryClient = useQueryClient()
+  const platform = useConsoleMe().data?.is_platform_admin ?? false
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: keys.service(key) })
     void queryClient.invalidateQueries({ queryKey: keys.services })
@@ -109,12 +112,19 @@ export function ServiceDetailPage() {
       <p className="mb-2 text-sm"><Link to="/services" className="text-brand-700 hover:underline">← Services</Link></p>
       <PageHeader title={s.name} description={<>{s.description} <code className="text-xs">({s.key})</code></>}
         actions={<Link to={`/permissions/${s.key}`}><Button variant="secondary">Edit permissions</Button></Link>} />
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
-        <div className="space-y-6">
-          <SettingsCard service={s} onChange={refresh} />
-          <KeysCard service={s} onChange={refresh} />
+      {!platform && (
+        <div className="mb-6">
+          <Notice tone="blue">Every organisation shares this service. Only platform admins change it or its keys.</Notice>
         </div>
-        <CatalogueCard service={s} onChange={refresh} />
+      )}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+        {platform && (
+          <div className="space-y-6">
+            <SettingsCard service={s} onChange={refresh} />
+            <KeysCard service={s} onChange={refresh} />
+          </div>
+        )}
+        <CatalogueCard service={s} onChange={refresh} editable={platform} />
       </div>
     </>
   )
@@ -224,7 +234,8 @@ function KeysCard({ service, onChange }: { service: ServiceDetail; onChange: () 
   )
 }
 
-function CatalogueCard({ service, onChange }: { service: ServiceDetail; onChange: () => void }) {
+function CatalogueCard({ service, onChange, editable }:
+  { service: ServiceDetail; onChange: () => void; editable: boolean }) {
   const [deleting, setDeleting] = useState<string | null>(null)
   const remove = useMutation({
     mutationFn: (resource: string) => api.del(`/admin/services/${service.key}/resources/${resource}`),
@@ -247,7 +258,9 @@ function CatalogueCard({ service, onChange }: { service: ServiceDetail; onChange
                 {r.label} <code className="text-xs font-normal text-gray-500">{r.key}</code>
                 {r.retired && <span className="ml-2"><Badge>Retired</Badge></span>}
               </p>
-              {r.retired && <Button variant="ghost" className="text-red-600" onClick={() => setDeleting(r.key)}>Delete</Button>}
+              {editable && r.retired && (
+                <Button variant="ghost" className="text-red-600" onClick={() => setDeleting(r.key)}>Delete</Button>
+              )}
             </div>
             <p className="text-xs text-gray-600">
               Actions: {r.actions.map((a) => (a.retired ? `${a.label} (retired)` : a.label)).join(', ')}

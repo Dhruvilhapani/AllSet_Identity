@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 
 import { useAuth } from '../auth/AuthProvider'
+import { OrgSwitcher } from '../components/OrgSwitcher'
 import { Button, ErrorBox, TextInput } from '../components/ui'
 
 export function SignInPage() {
@@ -48,9 +49,11 @@ export function NoAccessPage() {
       <div className="w-full max-w-md space-y-4 rounded-xl border border-gray-200 bg-white p-6 text-sm">
         <h1 className="text-lg font-semibold text-gray-900">No access to the admin console</h1>
         <p className="text-gray-600">
-          You are signed in as <strong>{user?.email}</strong>, but your roles do not include the admin console.
-          Ask an admin if you need it.
+          You are signed in as <strong>{user?.email}</strong>, but your roles
+          {user?.org ? <> in <strong>{user.org.name}</strong></> : null} do not include the admin console.
+          Ask an admin if you need it{(user?.orgs.length ?? 0) > 1 ? ', or switch organisation' : ''}.
         </p>
+        <OrgSwitcher />
         <Button variant="secondary" onClick={() => void signOut()}>Sign out</Button>
       </div>
     </div>
