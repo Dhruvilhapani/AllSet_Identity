@@ -182,6 +182,52 @@ export interface AuditEntry {
   target_key: string
   before: unknown
   after: unknown
+  /** Platform staff acting in an organisation they are not a member of (db/008). */
+  via_platform?: boolean
+}
+
+/** /platform/organizations: platform staff only. */
+export interface Organisation {
+  id: string
+  slug: string
+  name: string
+  status: 'active' | 'suspended'
+  features: string[]
+  /** Active members. */
+  members: number
+}
+
+export interface PlatformFeature {
+  key: string
+  label: string
+  /** A feature tied to a service closes that whole service when off. */
+  service: string | null
+}
+
+export interface OrganisationsResponse {
+  organizations: Organisation[]
+  features: PlatformFeature[]
+}
+
+export interface CreatedOrganisation {
+  organization: Organisation
+  admin: { user_id: string; email: string; password_ignored: boolean }
+}
+
+export interface IngestKey {
+  id: string
+  key_prefix: string
+  label: string
+  created_at: string
+  created_by: string | null
+  revoked_at: string | null
+}
+
+export interface CreatedIngestKey {
+  id: string
+  key: string
+  prefix: string
+  label: string
 }
 
 export interface CreatedKey {
