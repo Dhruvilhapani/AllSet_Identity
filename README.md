@@ -276,6 +276,7 @@ rather than stubbed.
    db/006_tenancy.sql          (organisations; AllSet owns everything above)
    db/007_member_status.sql    (suspend or reactivate a member in one organisation)
    db/008_organisations.sql    (create and switch organisations, ingest keys, via_platform)
+   db/009_organisation_lookups.sql (a new organisation gets its own lookups from each service)
    ```
    `001`-`003` add `user_profiles`, alongside the 14 tables the leads schema
    already has, plus `identity_set_updated_at()`, `custom_access_token_hook()`
@@ -290,7 +291,9 @@ rather than stubbed.
    re-run only `005` onwards: `006` replaces `004`'s functions with ones
    that take the organisation, and a re-run of `004` would bring the old ones
    back. Likewise re-run `008` after any re-run of `006`, which would bring back
-   an `identity_audit` that does not mark `via_platform`.
+   an `identity_audit` that does not mark `via_platform`, and `009` after any
+   re-run of `008`, which would bring back an `identity_create_organization`
+   that gives the new organisation no lookups.
 
    **Organisations (`006`).** On an existing project, apply `006` **before**
    deploying the code that needs it: that code refuses a snapshot without
