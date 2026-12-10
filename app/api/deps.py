@@ -33,9 +33,11 @@ class Caller:
     attributes: dict = field(default_factory=dict)
     # What the X-AllSet-Org header asked for, so /auth/me resolves the same way.
     requested_org: str | None = None
-    # identity.console.use in that organisation: who may administer its users,
-    # roles and permissions.
+    # identity.console.use in that organisation: who may open the console there.
     can_use_console: bool = False
+    # Holds the organisation's superuser role (a platform admin entering it
+    # does too): who may assign roles and edit grants there (decision 15).
+    is_org_superuser: bool = False
 
     @property
     def user_id(self) -> str:
@@ -60,6 +62,12 @@ class Caller:
     @property
     def is_global_admin(self) -> bool:
         return self.can_use_console
+
+    @property
+    def can_manage(self) -> bool:
+        """May create members, assign roles, edit roles and grants, and change
+        logins. tech has the console without this: read, suspend, reactivate."""
+        return self.is_org_superuser or self.is_platform_admin
 
 
 def require_service_key(
@@ -109,7 +117,8 @@ def current_caller(
 
     requested = (x_allset_org or '').strip() or None
     active = resolve_org(snapshot, identity, requested)
-    console = snapshot.policy(active.tenant_id).resolve(active.roles).get('identity')
+    policy = snapshot.policy(active.tenant_id)
+    console = policy.resolve(active.roles).get('identity')
     return Caller(
         identity=identity,
         token=credentials.credentials,
@@ -118,6 +127,7 @@ def current_caller(
         attributes=active.attributes,
         requested_org=requested,
         can_use_console=bool(console and console.has('console', 'use')),
+        is_org_superuser=any(r in policy.roles and policy.roles[r].is_superuser for r in active.roles),
     )
 
 
@@ -128,4 +138,21 @@ def require_global_admin(caller: Caller = Depends(current_caller)) -> Caller:
     organisation's."""
     if not caller.can_use_console:
         raise HTTPException(status.HTTP_403_FORBIDDEN, 'admin console access required')
+    return caller
+
+
+def require_org_manager(caller: Caller = Depends(require_global_admin)) -> Caller:
+    """Guard for console writes beyond suspend and reactivate: the
+    organisation's superuser role, or a platform admin (decision 15). Closes
+    tech's way to admin: setting an admin's password, or granting itself."""
+    if not caller.can_manage:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "only this organisation's admins can do this")
+    return caller
+
+
+def require_platform_admin(caller: Caller = Depends(current_caller)) -> Caller:
+    """Guard for what every organisation shares: the service catalogue and the
+    service keys. Platform admins are set only from the SQL editor."""
+    if not caller.is_platform_admin:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, 'platform admins only')
     return caller

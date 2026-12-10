@@ -3,7 +3,7 @@ import { useState, type FormEvent } from 'react'
 
 import { Badge, Button, ConfirmDialog, ErrorBox, Loading, Modal, PageHeader, Table, TextInput } from '../components/ui'
 import { api } from '../lib/api'
-import { keys, useRoles, useServices } from '../lib/queries'
+import { keys, useConsoleMe, useRoles, useServices } from '../lib/queries'
 import type { Role } from '../lib/types'
 
 const KEY_PATTERN = /^[a-z][a-z0-9_]{1,39}$/
@@ -14,6 +14,8 @@ export function RolesPage() {
   const [editing, setEditing] = useState<Role | 'new' | null>(null)
   const [deleting, setDeleting] = useState<Role | null>(null)
   const queryClient = useQueryClient()
+  // Only this organisation's admins (and platform admins) edit roles (decision 15).
+  const canManage = useConsoleMe().data?.can_manage ?? false
 
   const remove = useMutation({
     mutationFn: (key: string) => api.del(`/admin/roles/${key}`),
@@ -28,7 +30,7 @@ export function RolesPage() {
     <>
       <PageHeader title="Roles"
         description="A role is a bundle of permissions across services. What each role may do is set on the Permissions page; who holds it, on each user's page."
-        actions={<Button onClick={() => setEditing('new')}>New role</Button>} />
+        actions={canManage ? <Button onClick={() => setEditing('new')}>New role</Button> : null} />
       <ErrorBox error={roles.error} />
       {roles.isLoading ? <Loading what="Loading roles" /> : (
         <Table head={['Role', 'Key', 'Priority', 'Group', 'Members', 'Uses', '']}>
@@ -47,7 +49,7 @@ export function RolesPage() {
                 {role.apps.filter((a) => a !== 'identity').map(serviceName).join(', ') || '—'}
               </td>
               <td className="px-4 py-2.5 text-right">
-                {!role.is_superuser && (
+                {canManage && !role.is_superuser && (
                   <div className="flex justify-end gap-1">
                     <Button variant="ghost" onClick={() => setEditing(role)}>Edit</Button>
                     <Button variant="ghost" className="text-red-600" onClick={() => setDeleting(role)}>Delete</Button>

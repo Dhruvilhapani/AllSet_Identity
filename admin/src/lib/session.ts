@@ -7,6 +7,9 @@
 
 const ACCESS_KEY = 'allset_access_token'
 const REFRESH_KEY = 'allset_refresh_token'
+// The organisation this browser acts in, shared with Broker Tools and the CMS
+// admin panel like the tokens. Absent: the person's default one.
+const ORG_KEY = 'allset_active_org'
 
 function read(key: string): string | null {
   try {
@@ -39,7 +42,16 @@ export function setTokens(accessToken: string, refreshToken?: string | null): vo
   if (refreshToken) write(REFRESH_KEY, refreshToken)
 }
 
+export function getActiveOrg(): string | null {
+  return read(ORG_KEY)
+}
+
+export function setActiveOrg(orgId: string | null): void {
+  write(ORG_KEY, orgId || null)
+}
+
 export function clearTokens(): void {
   write(ACCESS_KEY, null)
   write(REFRESH_KEY, null)
+  write(ORG_KEY, null)
 }

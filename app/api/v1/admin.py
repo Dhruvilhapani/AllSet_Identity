@@ -5,6 +5,13 @@ in the organisation the request acts in (X-AllSet-Org, else the caller's
 default). Users, roles, attributes, grants and the audit trail are that
 organisation's; a user outside it reads as not found. The service catalogue
 and service keys are shared by every organisation.
+
+Who may do what (decision 15): reading, and suspending or reactivating a
+member, needs only the console; every other write needs the organisation's
+superuser role or a platform admin; the shared catalogue and keys need a
+platform admin. A login (password, name, phone, whether it can sign in) is
+one per person across every organisation they belong to, so an organisation's
+admins change it only for someone who belongs to theirs alone.
 These are the operations that need the service-role key, which is the reason
 this service exists as a separate deployable: the key can mint a session for any
 user, so it must live in exactly one place and never in a browser bundle. The
@@ -22,12 +29,13 @@ from __future__ import annotations
 import hashlib
 import logging
 import secrets
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from pydantic import BaseModel, EmailStr, Field
 
 from app import policy_db, profiles, supabase_client
-from app.api.deps import Caller, require_global_admin
+from app.api.deps import Caller, require_global_admin, require_org_manager, require_platform_admin
 from app.permissions import cache
 from app.permissions.catalogue import APP_RESOURCE
 from app.permissions.payload import build_apps
@@ -65,6 +73,10 @@ class UpdateRolesRequest(BaseModel):
 
 class UpdateStatusRequest(BaseModel):
     is_active: bool
+
+
+class UpdateMembershipRequest(BaseModel):
+    status: Literal['active', 'suspended']
 
 
 class SetPasswordRequest(BaseModel):
@@ -148,6 +160,21 @@ def _membership(snapshot: Snapshot, tenant_id: str, user_id: str) -> dict | None
     return None
 
 
+def _in_other_orgs(snapshot: Snapshot, tenant_id: str, user_id: str) -> bool:
+    entry = snapshot.users.get(str(user_id)) or {}
+    return any(str(m['tenant_id']) != tenant_id for m in entry.get('memberships') or [])
+
+
+def _require_own_login(snapshot: Snapshot, caller: Caller, user_id: str) -> None:
+    """403 unless the caller may change this person's login: a platform admin
+    may always; an organisation's admins only for someone in theirs alone."""
+    if not caller.is_platform_admin and _in_other_orgs(snapshot, caller.tenant_id, user_id):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            'this login also belongs to another organisation; only a platform admin can change it',
+        )
+
+
 def _profile_response(snapshot: Snapshot, tenant_id: str, profile: dict) -> dict:
     policy = snapshot.policy(tenant_id)
     membership = _membership(snapshot, tenant_id, profile['user_id']) or {}
@@ -163,6 +190,9 @@ def _profile_response(snapshot: Snapshot, tenant_id: str, profile: dict) -> dict
         'role_labels': [policy.roles[role].label for role in roles],
         'attributes': attributes,
         'is_active': is_active,
+        # In this organisation; is_active is the login, in every one.
+        'membership_status': membership.get('status', 'active'),
+        'in_other_orgs': _in_other_orgs(snapshot, tenant_id, profile['user_id']),
         'created_at': profile.get('created_at'),
         'apps': build_apps(policy, roles, is_active=is_active, attributes=attributes),
     }
@@ -211,6 +241,18 @@ def _grants_of(snapshot: Snapshot, tenant_id: str, service_key: str) -> dict:
     return grants
 
 
+# ── The caller ───────────────────────────────────────────────────────────────
+
+@router.get('/me')
+def console_me(caller: Caller = Depends(require_global_admin)) -> dict:
+    """What the console may offer this caller in this organisation."""
+    return {
+        'org_id': caller.tenant_id,
+        'can_manage': caller.can_manage,
+        'is_platform_admin': caller.is_platform_admin,
+    }
+
+
 # ── Users ────────────────────────────────────────────────────────────────────
 
 @router.get('/users')
@@ -236,23 +278,39 @@ def list_users(
 
 @router.post('/users', status_code=status.HTTP_201_CREATED)
 def create_user(
-    payload: CreateUserRequest, caller: Caller = Depends(require_global_admin)
+    payload: CreateUserRequest, caller: Caller = Depends(require_org_manager)
 ) -> dict:
-    """Provision an account with the password the admin chose.
+    """Make someone a member of the organisation, with a login if they have none.
 
     Nothing is emailed (decided 2026-10-13): the admin hands the password over,
     and the person can change it after signing in. Supabase's mailer was never
     a reliable way in. If the email already has a Supabase account with no
     profile here, that account gets this password and its sessions are revoked,
     as set-password does, so the admin's password is the one that works.
+
+    Someone who already has a login (in another organisation) only gains the
+    membership and these roles: their password, name, phone and sessions are
+    left alone (decision 13), and the response says password_ignored.
     """
     email = payload.email.strip().lower()
     snapshot = _fresh()
     tenant = caller.tenant_id
     roles = _validated(snapshot.policy(tenant), payload.roles)
 
-    if profiles.get_by_email(email) is not None:
-        raise HTTPException(status.HTTP_409_CONFLICT, 'a user with that email already exists')
+    existing_profile = profiles.get_by_email(email)
+    if existing_profile is not None:
+        user_id = existing_profile['user_id']
+        held = _membership(snapshot, tenant, user_id)
+        if held is not None and held.get('status') == 'suspended':
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                'already a suspended member of this organisation; reactivate them instead')
+        if held is not None:
+            raise HTTPException(status.HTTP_409_CONFLICT, 'already a member of this organisation')
+        policy_db.add_member(tenant, user_id, actor=caller.user_id)
+        policy_db.set_user_roles(tenant, user_id, roles, actor=caller.user_id)
+        logger.info('existing login %s added to %s by %s', user_id, tenant, caller.user_id)
+        return {**_profile_response(_fresh(), tenant, existing_profile),
+                'membership_added': True, 'password_ignored': True}
 
     existing = supabase_client.admin_get_user_by_email(email)
     if existing is not None:
@@ -275,7 +333,8 @@ def create_user(
     policy_db.add_member(tenant, user_id, actor=caller.user_id)
     policy_db.set_user_roles(tenant, user_id, roles, actor=caller.user_id)
 
-    return _profile_response(_fresh(), tenant, profile)
+    return {**_profile_response(_fresh(), tenant, profile),
+            'membership_added': True, 'password_ignored': False}
 
 
 @router.get('/users/{user_id}')
@@ -287,7 +346,7 @@ def get_user(user_id: str, caller: Caller = Depends(require_global_admin)) -> di
 
 @router.patch('/users/{user_id}')
 def update_profile(
-    user_id: str, payload: UpdateProfileRequest, caller: Caller = Depends(require_global_admin)
+    user_id: str, payload: UpdateProfileRequest, caller: Caller = Depends(require_org_manager)
 ) -> dict:
     """Change a user's name or phone.
 
@@ -299,7 +358,9 @@ def update_profile(
     if not changes:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, 'nothing to update')
 
-    _get_member(_fresh(), caller.tenant_id, user_id)
+    snapshot = _fresh()
+    _get_member(snapshot, caller.tenant_id, user_id)
+    _require_own_login(snapshot, caller, user_id)
     profile = profiles.update(user_id, changes)
     logger.info('%s updated for %s by %s', ', '.join(sorted(changes)), user_id, caller.user_id)
     return _profile_response(_fresh(), caller.tenant_id, profile)
@@ -307,7 +368,7 @@ def update_profile(
 
 @router.patch('/users/{user_id}/roles')
 def update_roles(
-    user_id: str, payload: UpdateRolesRequest, caller: Caller = Depends(require_global_admin)
+    user_id: str, payload: UpdateRolesRequest, caller: Caller = Depends(require_org_manager)
 ) -> dict:
     """Replace a user's role set.
 
@@ -337,7 +398,7 @@ def update_roles(
 @router.put('/users/{user_id}/attributes/{service}')
 def set_attributes(
     user_id: str, service: str, payload: SetAttributesRequest,
-    caller: Caller = Depends(require_global_admin),
+    caller: Caller = Depends(require_org_manager),
 ) -> dict:
     """Replace a user's attributes in one service, e.g. Broker Tools' desk.
 
@@ -352,18 +413,20 @@ def set_attributes(
 
 @router.patch('/users/{user_id}/status')
 def update_status(
-    user_id: str, payload: UpdateStatusRequest, caller: Caller = Depends(require_global_admin)
+    user_id: str, payload: UpdateStatusRequest, caller: Caller = Depends(require_org_manager)
 ) -> dict:
-    """Activate or deactivate an account.
+    """Activate or deactivate a login, in every organisation it belongs to.
 
     Deactivation blocks login outright, which is distinct from clearing a user's
-    roles — that leaves the account usable but with no app access.
+    roles — that leaves the account usable but with no app access — and from
+    suspending a membership, which shuts one organisation only (below).
     """
     if user_id == caller.user_id and not payload.is_active:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, 'you cannot deactivate yourself')
 
     snapshot = _fresh()
     _get_member(snapshot, caller.tenant_id, user_id)
+    _require_own_login(snapshot, caller, user_id)
     if not payload.is_active:
         if _active_superusers(snapshot, caller.tenant_id) == {user_id}:
             raise HTTPException(
@@ -378,15 +441,43 @@ def update_status(
     return _profile_response(_fresh(), caller.tenant_id, profile)
 
 
+@router.patch('/users/{user_id}/membership')
+def update_membership(
+    user_id: str, payload: UpdateMembershipRequest, caller: Caller = Depends(require_global_admin)
+) -> dict:
+    """Suspend or reactivate someone in this organisation only.
+
+    Open to tech as well as admins (decision 15). Their login and their other
+    organisations are untouched; services stop answering for them here within
+    POLICY_CACHE_TTL_SECONDS, as for a role change.
+    """
+    snapshot = _fresh()
+    tenant = caller.tenant_id
+    profile = _get_member(snapshot, tenant, user_id)
+    if payload.status == 'suspended':
+        if user_id == caller.user_id:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, 'you cannot suspend yourself')
+        if _active_superusers(snapshot, tenant) == {user_id}:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                'cannot suspend the last active admin; give another active member the admin role first',
+            )
+    policy_db.set_member_status(tenant, user_id, payload.status, actor=caller.user_id)
+    logger.info('membership of %s in %s set to %s by %s', user_id, tenant, payload.status, caller.user_id)
+    return _profile_response(_fresh(), tenant, profile)
+
+
 @router.post('/users/{user_id}/reset-password', status_code=status.HTTP_202_ACCEPTED)
-def admin_reset_password(user_id: str, caller: Caller = Depends(require_global_admin)) -> dict:
+def admin_reset_password(user_id: str, caller: Caller = Depends(require_org_manager)) -> dict:
     """Send a set-password email on a user's behalf.
 
     The admin never sees or chooses the password, which makes this the better of
     the two recovery paths where it works. It needs the emailed link to land
     somewhere, and today it does not — see the note on set_password below.
     """
-    profile = _get_member(_fresh(), caller.tenant_id, user_id)
+    snapshot = _fresh()
+    profile = _get_member(snapshot, caller.tenant_id, user_id)
+    _require_own_login(snapshot, caller, user_id)
     supabase_client.send_recovery_email(profile['email'])
     return {'detail': 'password reset email sent'}
 
@@ -395,7 +486,7 @@ def admin_reset_password(user_id: str, caller: Caller = Depends(require_global_a
 def set_password(
     user_id: str,
     payload: SetPasswordRequest,
-    caller: Caller = Depends(require_global_admin),
+    caller: Caller = Depends(require_org_manager),
 ) -> None:
     """Set a user's password outright, without their current one.
 
@@ -416,7 +507,9 @@ def set_password(
     recovered the account. Resetting your own password therefore signs you out
     too, including the session making this request.
     """
-    _get_member(_fresh(), caller.tenant_id, user_id)
+    snapshot = _fresh()
+    _get_member(snapshot, caller.tenant_id, user_id)
+    _require_own_login(snapshot, caller, user_id)
     supabase_client.admin_set_password(user_id, payload.new_password)
     # Raises if revocation fails, rather than reporting a success that left the
     # old sessions alive. See admin_sign_out_everywhere.
@@ -458,7 +551,7 @@ def list_roles(caller: Caller = Depends(require_global_admin)) -> dict:
 
 
 @router.post('/roles', status_code=status.HTTP_201_CREATED)
-def create_role(payload: CreateRoleRequest, caller: Caller = Depends(require_global_admin)) -> dict:
+def create_role(payload: CreateRoleRequest, caller: Caller = Depends(require_org_manager)) -> dict:
     """A new role, with no grants until an admin ticks the matrix."""
     tenant = caller.tenant_id
     if payload.key in _fresh().policy(tenant).roles:
@@ -469,7 +562,7 @@ def create_role(payload: CreateRoleRequest, caller: Caller = Depends(require_glo
 
 
 @router.patch('/roles/{key}')
-def update_role(key: str, payload: UpdateRoleRequest, caller: Caller = Depends(require_global_admin)) -> dict:
+def update_role(key: str, payload: UpdateRoleRequest, caller: Caller = Depends(require_org_manager)) -> dict:
     """Relabel, reprioritise or regroup a role. Its key never changes."""
     tenant = caller.tenant_id
     role = _fresh().policy(tenant).roles.get(key)
@@ -489,7 +582,7 @@ def update_role(key: str, payload: UpdateRoleRequest, caller: Caller = Depends(r
 
 
 @router.delete('/roles/{key}', status_code=status.HTTP_204_NO_CONTENT)
-def delete_role(key: str, caller: Caller = Depends(require_global_admin)) -> None:
+def delete_role(key: str, caller: Caller = Depends(require_org_manager)) -> None:
     """Refused while anyone holds the role, and for the superuser role."""
     policy_db.delete_role(caller.tenant_id, key, actor=caller.user_id)
     cache.refresh_quietly()
@@ -519,7 +612,7 @@ def list_services() -> dict:
 
 
 @router.post('/services', status_code=status.HTTP_201_CREATED)
-def create_service(payload: CreateServiceRequest, caller: Caller = Depends(require_global_admin)) -> dict:
+def create_service(payload: CreateServiceRequest, caller: Caller = Depends(require_platform_admin)) -> dict:
     """Register a service. It gets the implicit app.use at once; the rest of its
     catalogue arrives with its first manifest push."""
     policy_db.register_service(payload.key, payload.name, payload.description, actor=caller.user_id)
@@ -527,15 +620,16 @@ def create_service(payload: CreateServiceRequest, caller: Caller = Depends(requi
 
 
 @router.get('/services/{key}')
-def get_service(key: str) -> dict:
-    """The catalogue, retired items included, and the service's keys."""
+def get_service(key: str, caller: Caller = Depends(require_global_admin)) -> dict:
+    """The catalogue, retired items included, and, for a platform admin, the
+    service's keys."""
     service = _service(_fresh(), key)
-    return {**service, 'keys': policy_db.list_service_keys(key)}
+    return {**service, 'keys': policy_db.list_service_keys(key) if caller.is_platform_admin else []}
 
 
 @router.patch('/services/{key}')
 def update_service(
-    key: str, payload: UpdateServiceRequest, caller: Caller = Depends(require_global_admin)
+    key: str, payload: UpdateServiceRequest, caller: Caller = Depends(require_platform_admin)
 ) -> dict:
     policy_db.update_service(key, name=payload.name, description=payload.description,
                              is_active=payload.is_active, actor=caller.user_id)
@@ -543,7 +637,9 @@ def update_service(
 
 
 @router.delete('/services/{key}/resources/{resource}', status_code=status.HTTP_204_NO_CONTENT)
-def delete_retired_resource(key: str, resource: str, caller: Caller = Depends(require_global_admin)) -> None:
+def delete_retired_resource(
+    key: str, resource: str, caller: Caller = Depends(require_platform_admin)
+) -> None:
     """Only a resource the latest manifest no longer lists; its grants go too."""
     policy_db.delete_retired_resource(key, resource, actor=caller.user_id)
     cache.refresh_quietly()
@@ -575,7 +671,7 @@ def set_grants(
     payload: SetGrantsRequest,
     response: Response,
     if_match: str | None = Header(default=None, alias='If-Match'),
-    caller: Caller = Depends(require_global_admin),
+    caller: Caller = Depends(require_org_manager),
 ) -> dict:
     """Replace one service's matrix. Needs If-Match with the version the admin
     edited, so two admins cannot silently overwrite each other (409)."""
@@ -591,7 +687,7 @@ def set_grants(
 
 
 @router.post('/services/{key}/keys', status_code=status.HTTP_201_CREATED)
-def create_key(key: str, payload: CreateKeyRequest, caller: Caller = Depends(require_global_admin)) -> dict:
+def create_key(key: str, payload: CreateKeyRequest, caller: Caller = Depends(require_platform_admin)) -> dict:
     """A new key for a service. The plaintext is in this response only; only
     its SHA-256 is stored."""
     plaintext = secrets.token_urlsafe(32)
@@ -604,7 +700,7 @@ def create_key(key: str, payload: CreateKeyRequest, caller: Caller = Depends(req
 
 
 @router.delete('/services/{key}/keys/{key_id}', status_code=status.HTTP_204_NO_CONTENT)
-def revoke_key(key: str, key_id: str, caller: Caller = Depends(require_global_admin)) -> None:
+def revoke_key(key: str, key_id: str, caller: Caller = Depends(require_platform_admin)) -> None:
     """Stops working at once here, and within POLICY_CACHE_TTL_SECONDS elsewhere."""
     policy_db.revoke_service_key(key, key_id, actor=caller.user_id)
     cache.refresh_quietly()
