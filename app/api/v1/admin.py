@@ -255,6 +255,24 @@ def console_me(caller: Caller = Depends(require_global_admin)) -> dict:
 
 # ── Users ────────────────────────────────────────────────────────────────────
 
+def create_login(email: str, password: str, full_name: str, phone: str) -> dict:
+    """A login and profile for an email that has no profile yet; the profile.
+
+    If the email already has a Supabase account with no profile here, that
+    account gets this password and its sessions are revoked, as set-password
+    does, so the admin's password is the one that works. Also how platform
+    staff give a new organisation its first admin.
+    """
+    existing = supabase_client.admin_get_user_by_email(email)
+    if existing is not None:
+        user_id = existing['id']
+        supabase_client.admin_set_password(user_id, password)
+        supabase_client.admin_sign_out_everywhere(user_id)
+    else:
+        user_id = supabase_client.admin_create_user(email, password=password, full_name=full_name)['id']
+    return profiles.upsert(user_id=user_id, email=email, full_name=full_name, phone=phone, is_active=True)
+
+
 @router.get('/users')
 def list_users(
     role: str | None = Query(default=None, description='only users holding this role'),
@@ -312,24 +330,8 @@ def create_user(
         return {**_profile_response(_fresh(), tenant, existing_profile),
                 'membership_added': True, 'password_ignored': True}
 
-    existing = supabase_client.admin_get_user_by_email(email)
-    if existing is not None:
-        user_id = existing['id']
-        supabase_client.admin_set_password(user_id, payload.password)
-        supabase_client.admin_sign_out_everywhere(user_id)
-    else:
-        created = supabase_client.admin_create_user(
-            email, password=payload.password, full_name=payload.full_name
-        )
-        user_id = created['id']
-
-    profile = profiles.upsert(
-        user_id=user_id,
-        email=email,
-        full_name=payload.full_name,
-        phone=payload.phone,
-        is_active=True,
-    )
+    profile = create_login(email, payload.password, payload.full_name, payload.phone)
+    user_id = profile['user_id']
     policy_db.add_member(tenant, user_id, actor=caller.user_id)
     policy_db.set_user_roles(tenant, user_id, roles, actor=caller.user_id)
 

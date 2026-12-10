@@ -1,7 +1,7 @@
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 
-import { Button, ErrorBox, Loading, PageHeader, SelectInput, Table, TextInput } from '../components/ui'
+import { Badge, Button, ErrorBox, Loading, PageHeader, SelectInput, Table, TextInput } from '../components/ui'
 import { api } from '../lib/api'
 import type { AuditEntry } from '../lib/types'
 import { when } from './ServicesPage'
@@ -43,7 +43,10 @@ export function AuditPage() {
           {rows.map((entry) => (
             <tr key={entry.id} className="align-top">
               <td className="whitespace-nowrap px-4 py-2.5 text-gray-600">{when(entry.at)}</td>
-              <td className="px-4 py-2.5 text-gray-700">{entry.actor_email || 'a deploy or migration'}</td>
+              <td className="px-4 py-2.5 text-gray-700">
+                {entry.actor_email || 'a deploy or migration'}
+                {entry.via_platform && <> <Badge variant="purple" title="Platform staff, not a member here">Platform</Badge></>}
+              </td>
               <td className="px-4 py-2.5 font-mono text-xs">{entry.action}</td>
               <td className="px-4 py-2.5 text-xs text-gray-700">{entry.target_type} <code>{entry.target_key}</code></td>
               <td className="px-4 py-2.5">

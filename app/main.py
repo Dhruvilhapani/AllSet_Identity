@@ -18,7 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app import console, redact
-from app.api.v1 import admin, auth, introspect, services
+from app.api.v1 import admin, auth, introspect, platform, services
 from app.core import config
 from app.permissions.cache import PolicyUnavailable
 from app.policy_db import PolicyError
@@ -62,6 +62,7 @@ v1 = APIRouter(prefix='/v1')
 v1.include_router(auth.router)
 v1.include_router(introspect.router)
 v1.include_router(admin.router)
+v1.include_router(platform.router)
 v1.include_router(services.router)
 app.include_router(v1)
 
