@@ -4,6 +4,7 @@ import { canUseConsole, useAuth } from './auth/AuthProvider'
 import { Layout } from './components/Layout'
 import { Loading } from './components/ui'
 import { AuditPage } from './pages/AuditPage'
+import { OrganisationDetailPage, OrganisationsPage } from './pages/OrganisationsPage'
 import { PermissionsPage } from './pages/PermissionsPage'
 import { RolesPage } from './pages/RolesPage'
 import { ServiceDetailPage, ServicesPage } from './pages/ServicesPage'
@@ -29,6 +30,8 @@ export default function App() {
         <Route path="/services" element={<ServicesPage />} />
         <Route path="/services/:key" element={<ServiceDetailPage />} />
         <Route path="/audit" element={<AuditPage />} />
+        <Route path="/organisations" element={<OrganisationsPage />} />
+        <Route path="/organisations/:id" element={<OrganisationDetailPage />} />
         <Route path="*" element={<Navigate to="/users" replace />} />
       </Route>
     </Routes>

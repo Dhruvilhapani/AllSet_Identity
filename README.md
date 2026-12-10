@@ -171,8 +171,22 @@ in: an organisation's admins change it only for someone in theirs alone.
 | POST, DELETE | `/v1/admin/services/{key}/keys[/{id}]` | Generate (plaintext shown once) or revoke a service key. |
 | POST | `/v1/admin/audit/search` | Every change, newest first; filters in the body, so no email in the URL. |
 
-Every write goes through a SQL function in `db/004_permissions.sql` that records
-an audit row in the same transaction.
+**Platform** — platform admins only (`user_profiles.is_platform_admin`, set
+from the SQL editor). The console's Organisations page is the client:
+
+| Method | Path | Notes |
+|---|---|---|
+| GET, POST | `/v1/platform/organizations` | List with members and features, and the features there are; create with its first admin. A new organisation gets the seed roles and grants without Tech, limited to live catalogue items. An admin email that already has a login only joins (`password_ignored: true`). |
+| PATCH | `/v1/platform/organizations/{id}` | Rename; suspend or reactivate (its members are refused, `org_suspended`). AllSet cannot be suspended. |
+| PUT | `/v1/platform/organizations/{id}/features` | `{"features": {"deals": true, ...}}`; unnamed features keep their setting. |
+| GET, POST, DELETE | `/v1/platform/organizations/{id}/ingest-keys[/{key_id}]` | Keys the telephony platform sends with this organisation's calls; plaintext shown once, only the SHA-256 stored. |
+
+Everything inside an organisation is `/v1/admin` with `X-AllSet-Org` naming
+it: platform admins open any organisation as its superuser, and those audit
+rows are marked `via_platform`.
+
+Every write goes through a SQL function in `db/004_permissions.sql` (and, for
+organisations, `006`-`008`) that records an audit row in the same transaction.
 
 ### The introspect status-code contract
 
@@ -261,6 +275,7 @@ rather than stubbed.
    db/005_seed_permissions.sql (initial roles, catalogues and grants)
    db/006_tenancy.sql          (organisations; AllSet owns everything above)
    db/007_member_status.sql    (suspend or reactivate a member in one organisation)
+   db/008_organisations.sql    (create and switch organisations, ingest keys, via_platform)
    ```
    `001`-`003` add `user_profiles`, alongside the 14 tables the leads schema
    already has, plus `identity_set_updated_at()`, `custom_access_token_hook()`
@@ -272,9 +287,10 @@ rather than stubbed.
 
    All of these are safe to re-run. `005` never overwrites a catalogue a
    service has pushed or grants an admin has edited. Once `006` is applied,
-   re-run only `005` and `006`: `006` replaces `004`'s functions with ones
+   re-run only `005` onwards: `006` replaces `004`'s functions with ones
    that take the organisation, and a re-run of `004` would bring the old ones
-   back.
+   back. Likewise re-run `008` after any re-run of `006`, which would bring back
+   an `identity_audit` that does not mark `via_platform`.
 
    **Organisations (`006`).** On an existing project, apply `006` **before**
    deploying the code that needs it: that code refuses a snapshot without
