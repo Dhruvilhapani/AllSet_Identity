@@ -102,12 +102,11 @@ def test_deactivated_admin_cannot_set_a_password(client, make_token, jwks_mock):
 
 # ── The happy path ───────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize('role', ['admin', 'tech'])
 @respx.mock
-def test_admin_and_tech_can_set_a_password(client, make_token, jwks_mock, role):
+def test_an_admin_can_set_a_password(client, make_token, jwks_mock):
     put, _ = mock_happy_path()
 
-    token = make_token(roles=[role])
+    token = make_token(roles=['admin'])
     response = client.post(
         f'/v1/admin/users/{OTHER_ID}/set-password',
         json={'new_password': GOOD_PASSWORD},
@@ -115,6 +114,19 @@ def test_admin_and_tech_can_set_a_password(client, make_token, jwks_mock, role):
     )
     assert response.status_code == 204
     assert GOOD_PASSWORD in put.calls.last.request.read().decode()
+
+
+@respx.mock
+def test_tech_cannot_set_a_password(client, make_token, jwks_mock):
+    """Decision 15: setting an admin's password was tech's way to become one."""
+    put, _ = mock_happy_path()
+    response = client.post(
+        f'/v1/admin/users/{OTHER_ID}/set-password',
+        json={'new_password': GOOD_PASSWORD},
+        headers=auth_header(make_token(roles=['tech'])),
+    )
+    assert response.status_code == 403
+    assert not put.called
 
 
 @respx.mock

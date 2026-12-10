@@ -93,6 +93,12 @@ def add_member(tenant_id: str, user_id: str, *, actor: str | None) -> bool:
     return rpc('identity_add_member', p_tenant_id=tenant_id, p_user_id=user_id, p_actor=actor)
 
 
+def set_member_status(tenant_id: str, user_id: str, status: str, *, actor: str | None) -> str:
+    """'active' or 'suspended', in this organisation only (db/007)."""
+    return rpc('identity_set_member_status', p_tenant_id=tenant_id, p_user_id=user_id,
+               p_status=status, p_actor=actor)
+
+
 def set_user_roles(tenant_id: str, user_id: str, roles: list[str], *, actor: str | None) -> list[str]:
     return rpc('identity_set_user_roles', p_user_id=user_id, p_role_keys=roles, p_actor=actor,
                p_tenant_id=tenant_id)
@@ -153,6 +159,44 @@ def list_service_keys(service: str) -> list[dict]:
     return select('identity_service_keys', {
         'select': 'id,key_prefix,label,created_at,created_by,revoked_at,identity_services!inner(key)',
         'identity_services.key': f'eq.{service}',
+        'order': 'created_at.desc',
+    })
+
+
+# ── Organisations (platform staff only; db/008) ──────────────────────────────
+
+def create_organization(slug: str, name: str, roles: list[dict], grants: dict, features: list[str],
+                        admin_user: str, *, actor: str | None) -> str:
+    """The new organisation's id. Its roles, grants, features and first admin
+    are written in the same transaction."""
+    return rpc('identity_create_organization', p_slug=slug, p_name=name, p_roles=roles, p_grants=grants,
+               p_features=features, p_admin_user=admin_user, p_actor=actor)
+
+
+def update_organization(tenant_id: str, *, name: str | None, status: str | None, actor: str | None) -> dict:
+    return rpc('identity_update_organization', p_tenant_id=tenant_id, p_name=name, p_status=status,
+               p_actor=actor)
+
+
+def set_organization_features(tenant_id: str, features: dict[str, bool], *, actor: str | None) -> list[str]:
+    """The features switched on afterwards."""
+    return rpc('identity_set_organization_features', p_tenant_id=tenant_id, p_features=features,
+               p_actor=actor)
+
+
+def create_ingest_key(tenant_id: str, key_hash: str, prefix: str, label: str, *, actor: str | None) -> str:
+    return rpc('identity_create_ingest_key', p_tenant_id=tenant_id, p_key_hash=key_hash,
+               p_key_prefix=prefix, p_label=label, p_actor=actor)
+
+
+def revoke_ingest_key(tenant_id: str, key_id: str, *, actor: str | None) -> None:
+    rpc('identity_revoke_ingest_key', p_tenant_id=tenant_id, p_key_id=key_id, p_actor=actor)
+
+
+def list_ingest_keys(tenant_id: str) -> list[dict]:
+    return select('telephony_ingest_keys', {
+        'select': 'id,key_prefix,label,created_at,created_by,revoked_at',
+        'tenant_id': f'eq.{tenant_id}',
         'order': 'created_at.desc',
     })
 

@@ -1,4 +1,4 @@
-"""Run db/001-006 against a real Postgres.
+"""Run db/001-008 against a real Postgres.
 
 Skipped unless IDENTITY_TEST_DATABASE_URL points at a Postgres server the tests
 may create a scratch database on, and psycopg2 is installed (deliberately not
@@ -11,7 +11,7 @@ in requirements-dev.txt). For example:
 A fresh database is built for the session from tests/db/supabase_stub.sql (the
 Supabase roles and auth tables the migrations expect), db/001-003, a roster
 shaped like production before 004 (tests/db/existing_roster.sql), then db/004,
-db/005 and db/006. Each test runs in a transaction that is rolled back.
+db/005, db/006, db/007 and db/008. Each test runs in a transaction that is rolled back.
 """
 
 from __future__ import annotations
@@ -35,6 +35,8 @@ MIGRATIONS = [
     ROOT / 'db' / '004_permissions.sql',
     ROOT / 'db' / '005_seed_permissions.sql',
     ROOT / 'db' / '006_tenancy.sql',
+    ROOT / 'db' / '007_member_status.sql',
+    ROOT / 'db' / '008_organisations.sql',
 ]
 
 

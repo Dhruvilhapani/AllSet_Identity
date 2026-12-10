@@ -190,6 +190,33 @@ def test_adding_a_member_is_idempotent_audited_and_sets_a_missing_default(db):
     raises(db, 'P0002', "select identity_add_member('00000000-0000-4000-8000-000000000000', %s, null)", VIEWER)
 
 
+def test_suspending_a_member_is_per_organisation_and_audited(db):
+    acme(db, VIEWER)
+    assert one(db, "select identity_set_member_status(%s, %s, 'suspended', %s)", ACME, VIEWER, ADMIN) == 'suspended'
+    assert q(db, 'select tenant_id::text, status from organization_members where user_id = %s order by status', VIEWER) \
+        == [(ALLSET, 'active'), (ACME, 'suspended')]
+    assert one(db, 'select is_active from user_profiles where user_id = %s', VIEWER) is True   # the login is untouched
+    assert q(db, """select action, before, after, tenant_id::text from identity_audit_log
+                     order by id desc limit 1""") == [('member.status', {'status': 'active'}, {'status': 'suspended'}, ACME)]
+    # The snapshot carries it, so the API stops answering for them there.
+    entry = {u['user_id']: u for u in snapshot_json(db)['users']}[VIEWER]
+    assert {m['tenant_id']: m['status'] for m in entry['memberships']} == {ALLSET: 'active', ACME: 'suspended'}
+
+
+def test_setting_the_same_member_status_again_writes_no_audit_row(db):
+    before = one(db, 'select count(*) from identity_audit_log')
+    q(db, "select identity_set_member_status(%s, %s, 'active', %s)", ALLSET, VIEWER, ADMIN)
+    assert one(db, 'select count(*) from identity_audit_log') == before
+
+
+def test_member_status_refuses_strangers_and_unknown_statuses(db):
+    acme(db)
+    raises(db, 'P0002', "select identity_set_member_status(%s, %s, 'suspended', null)", ACME, VIEWER)
+    raises(db, '22023', "select identity_set_member_status(%s, %s, 'deleted', null)", ALLSET, VIEWER)
+    q(db, 'set local role anon')
+    raises(db, '42501', "select identity_set_member_status(%s, %s, 'suspended', null)", ALLSET, VIEWER)
+
+
 def test_audit_rows_carry_the_organisation(db):
     q(db, "select identity_set_user_roles(%s, '{viewer,editor}', %s, %s)", VIEWER, ADMIN, ALLSET)
     assert one(db, 'select tenant_id::text from identity_audit_log order by id desc limit 1') == ALLSET

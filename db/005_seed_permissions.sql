@@ -1689,6 +1689,9 @@ select public.identity_set_service_grants(
       ],
       "generate_insights": [
         "all"
+      ],
+      "change_campaign_status": [
+        "all"
       ]
     }
   },

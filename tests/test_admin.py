@@ -252,15 +252,14 @@ def test_admin_cannot_deactivate_themselves(client, make_token, jwks_mock):
 
 
 @respx.mock
-def test_tech_can_demote_an_admin(client, make_token, jwks_mock, policy_snapshot):
-    """The two global roles can administer each other — that is the point of
-    having both."""
+def test_tech_cannot_change_roles(client, make_token, jwks_mock, policy_snapshot):
+    """Only the organisation's superuser role and platform admins assign roles
+    (decision 15): tech could otherwise demote an admin, or make itself one."""
     respx.get(PROFILES_URL).mock(
         return_value=Response(200, json=[profile_row(user_id=OTHER_ID, roles=['admin'])])
     )
     policy_snapshot.users[OTHER_ID]['memberships'][0]['roles'] = ['admin']
-    mock_set_roles(policy_snapshot)
-    respx.post(REVOKE_URL).mock(return_value=Response(204))
+    set_roles = mock_set_roles(policy_snapshot)
 
     token = make_token(roles=['tech'], user_id=USER_ID)
     response = client.patch(
@@ -268,7 +267,8 @@ def test_tech_can_demote_an_admin(client, make_token, jwks_mock, policy_snapshot
         json={'roles': ['manager']},
         headers=auth_header(token),
     )
-    assert response.status_code == 200
+    assert response.status_code == 403
+    assert not set_roles.called
 
 
 # ── Provisioning ─────────────────────────────────────────────────────────────

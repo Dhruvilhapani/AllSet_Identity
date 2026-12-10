@@ -6,7 +6,7 @@ import { Navigate, useNavigate, useParams } from 'react-router-dom'
 import { Button, ErrorBox, Loading, Modal, Notice, PageHeader, SelectInput } from '../components/ui'
 import { api, ApiError } from '../lib/api'
 import { ALL, cellKey, describe, diff, rolesInUse, serialise, toCells, toggleScope, type Cells } from '../lib/matrix'
-import { keys, useService, useServices } from '../lib/queries'
+import { keys, useConsoleMe, useService, useServices } from '../lib/queries'
 import type { CatalogueResource, GrantsResponse } from '../lib/types'
 
 export function PermissionsPage() {
@@ -99,7 +99,9 @@ function Matrix({ service }: { service: string }) {
     return [...live.filter((r) => r.key === 'app'), ...live.filter((r) => r.key !== 'app')]
   }, [catalogue.data])
   const changes = diff(initial, cells)
-  const editable = Boolean(grants.data?.editable)
+  // Only this organisation's admins (and platform admins) edit grants (decision 15).
+  const canManage = useConsoleMe().data?.can_manage ?? false
+  const editable = Boolean(grants.data?.editable) && canManage
   const stale = save.error instanceof ApiError && save.error.status === 409
 
   if (catalogue.isLoading || grants.isLoading) return <Loading what="Loading permissions" />
@@ -109,11 +111,14 @@ function Matrix({ service }: { service: string }) {
 
   return (
     <div className="space-y-4">
-      {!editable && (
+      {!grants.data?.editable && (
         <Notice tone="blue">
           {catalogue.data?.name} is a system service: its permissions decide who can use this console, so they are
           set by migration and cannot be edited here.
         </Notice>
+      )}
+      {grants.data?.editable && !canManage && (
+        <Notice tone="blue">Only this organisation&apos;s admins change permissions.</Notice>
       )}
       {editable && (
         <div className="flex items-center justify-between rounded-xl border border-gray-200 bg-white px-4 py-3">
