@@ -2,6 +2,7 @@ import clsx from 'clsx'
 import { NavLink, Outlet } from 'react-router-dom'
 
 import { useAuth } from '../auth/AuthProvider'
+import { OrgSwitcher } from './OrgSwitcher'
 import { Button } from './ui'
 
 const NAV = [
@@ -20,6 +21,7 @@ export function Layout() {
         <div className="border-b border-gray-200 px-5 py-4">
           <p className="text-sm font-semibold text-gray-900">AllSet Identity</p>
           <p className="text-xs text-gray-500">Admin console</p>
+          <div className="mt-2"><OrgSwitcher /></div>
         </div>
         <nav className="flex flex-1 flex-col gap-1 p-3" aria-label="Main">
           {NAV.map((item) => (

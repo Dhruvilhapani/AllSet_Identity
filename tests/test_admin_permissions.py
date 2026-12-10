@@ -93,9 +93,9 @@ def test_users_can_be_filtered(client, make_token, jwks_mock, policy_snapshot):
 
 @respx.mock
 def test_you_cannot_remove_your_own_console_access(client, make_token, jwks_mock):
-    respx.get(PROFILES_URL).mock(return_value=Response(200, json=[profile(user_id=ME, roles=['tech'])]))
+    respx.get(PROFILES_URL).mock(return_value=Response(200, json=[profile(user_id=ME, roles=['admin'])]))
     response = client.patch(f'/v1/admin/users/{ME}/roles', json={'roles': ['viewer']},
-                            headers=auth(make_token(roles=['tech'], user_id=ME)))
+                            headers=auth(make_token(roles=['admin'], user_id=ME)))
     assert response.status_code == 400
     assert 'console access' in response.json()['detail']
 
@@ -104,8 +104,10 @@ def test_you_cannot_remove_your_own_console_access(client, make_token, jwks_mock
 def test_the_last_active_admin_cannot_be_deactivated(client, make_token, jwks_mock, policy_snapshot):
     respx.get(PROFILES_URL).mock(return_value=Response(200, json=[profile(roles=['admin'])]))
     policy_snapshot.users[OTHER] = roster_user(OTHER, roles=['admin'])
+    token = make_token(roles=['tech'])        # tech, but a platform admin: may manage, is no admin
+    policy_snapshot.users[ME]['is_platform_admin'] = True
     response = client.patch(f'/v1/admin/users/{OTHER}/status', json={'is_active': False},
-                            headers=auth(make_token(roles=['tech'])))
+                            headers=auth(token))
     assert response.status_code == 400
     assert 'last active admin' in response.json()['detail']
 
@@ -245,12 +247,20 @@ def test_services_are_listed_with_counts(client, make_token, jwks_mock):
     assert services['cms']['resources'] == 4
 
 
+def platform_admin(make_token, policy_snapshot):
+    """An AllSet admin who is also platform staff: the shared catalogue and
+    keys are theirs alone."""
+    token = make_token(roles=['admin'])
+    policy_snapshot.users[ME]['is_platform_admin'] = True
+    return token
+
+
 @respx.mock
-def test_a_key_is_shown_once_and_only_its_hash_is_stored(client, make_token, jwks_mock):
+def test_a_key_is_shown_once_and_only_its_hash_is_stored(client, make_token, jwks_mock, policy_snapshot):
     route = respx.post(f'{RPC}/identity_create_service_key').mock(
         return_value=Response(200, json='5f0c6f0e-0000-0000-0000-000000000001'))
     body = client.post('/v1/admin/services/cms/keys', json={'label': 'prod'},
-                       headers=auth(make_token(roles=['admin']))).json()
+                       headers=auth(platform_admin(make_token, policy_snapshot))).json()
     stored = sent(route)
     assert len(body['key']) >= 40
     assert stored['p_key_hash'] == hashlib.sha256(body['key'].encode()).hexdigest()
@@ -259,14 +269,23 @@ def test_a_key_is_shown_once_and_only_its_hash_is_stored(client, make_token, jwk
 
 
 @respx.mock
-def test_service_detail_lists_keys_without_secrets(client, make_token, jwks_mock):
+def test_service_detail_lists_keys_without_secrets(client, make_token, jwks_mock, policy_snapshot):
     respx.get(KEYS_URL).mock(return_value=Response(200, json=[
         {'id': 'k1', 'key_prefix': 'abcdef', 'label': 'prod', 'created_at': '2026-10-12', 'created_by': ME,
          'revoked_at': None, 'identity_services': {'key': 'cms'}},
     ]))
-    body = client.get('/v1/admin/services/cms', headers=auth(make_token(roles=['admin']))).json()
+    body = client.get('/v1/admin/services/cms',
+                      headers=auth(platform_admin(make_token, policy_snapshot))).json()
     assert [r['key'] for r in body['resources']][:2] == ['app', 'property']
     assert body['keys'][0]['key_prefix'] == 'abcdef'
+
+
+@respx.mock
+def test_an_organisations_admin_sees_the_catalogue_but_no_keys(client, make_token, jwks_mock):
+    keys = respx.get(KEYS_URL).mock(return_value=Response(200, json=[]))
+    body = client.get('/v1/admin/services/cms', headers=auth(make_token(roles=['admin']))).json()
+    assert [r['key'] for r in body['resources']][:2] == ['app', 'property']
+    assert body['keys'] == [] and not keys.called
 
 
 def test_an_unknown_service_is_a_404(client, make_token, jwks_mock):

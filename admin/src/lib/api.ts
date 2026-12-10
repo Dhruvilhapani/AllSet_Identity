@@ -1,6 +1,6 @@
 // The one place the console talks to AllSet Identity.
 
-import { clearTokens, getAccessToken, getRefreshToken, setTokens } from './session'
+import { clearTokens, getAccessToken, getActiveOrg, getRefreshToken, setTokens } from './session'
 import type { Session } from './types'
 
 /**
@@ -85,6 +85,9 @@ async function request<T>(method: string, path: string, options: RequestOptions 
   if (options.body !== undefined) headers['Content-Type'] = 'application/json'
   const token = getAccessToken()
   if (options.auth !== false && token) headers.Authorization = `Bearer ${token}`
+  // Every read and write acts in this organisation (absent: the default one).
+  const org = getActiveOrg()
+  if (org) headers['X-AllSet-Org'] = org
 
   let res: Response
   try {

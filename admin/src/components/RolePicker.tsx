@@ -2,10 +2,10 @@ import { toggleRole } from '../lib/roles'
 import type { Role } from '../lib/types'
 
 /** Checkboxes, except that roles sharing an exclusive group act as a radio group. */
-export function RolePicker({ roles, selected, onChange }:
-  { roles: Role[]; selected: string[]; onChange: (roles: string[]) => void }) {
+export function RolePicker({ roles, selected, onChange, disabled = false }:
+  { roles: Role[]; selected: string[]; onChange: (roles: string[]) => void; disabled?: boolean }) {
   return (
-    <fieldset>
+    <fieldset disabled={disabled}>
       <legend className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-600">Roles</legend>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {roles.map((role) => (

@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { apiBase, errorMessage } from './api'
+import { api, apiBase, errorMessage } from './api'
 
 describe('apiBase', () => {
   it('follows the path the console was served from', () => {
@@ -21,5 +21,33 @@ describe('errorMessage', () => {
 
   it('explains an outage', () => {
     expect(errorMessage(503, null)).toContain('unavailable')
+  })
+})
+
+describe('requests', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  function stub(stored: Record<string, string>) {
+    const store = new Map(Object.entries(stored))
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => store.set(key, value),
+      removeItem: (key: string) => store.delete(key),
+    })
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    return () => fetchMock.mock.calls[0][1].headers as Record<string, string>
+  }
+
+  it('act in the stored organisation', async () => {
+    const headers = stub({ allset_access_token: 't', allset_active_org: 'org-1' })
+    await api.get('/admin/me')
+    expect(headers()['X-AllSet-Org']).toBe('org-1')
+  })
+
+  it('leave the organisation to Identity when none is stored', async () => {
+    const headers = stub({ allset_access_token: 't' })
+    await api.get('/admin/me')
+    expect(headers()).not.toHaveProperty('X-AllSet-Org')
   })
 })
