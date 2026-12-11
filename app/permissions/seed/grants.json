@@ -138,7 +138,7 @@
       "agent_models": {"read": ["own"], "update": ["own"]},
       "whatsapp_number": {"*": ["all"]},
       "whatsapp_template": {"*": ["all"]},
-      "meta_ads": {"read": ["all"], "generate_insights": ["all"]}
+      "meta_ads": {"read": ["all"], "generate_insights": ["all"], "change_campaign_status": ["all"]}
     },
     "presales": {
       "app": {"use": ["all"]},

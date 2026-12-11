@@ -12,7 +12,7 @@ import pytest
 import respx
 from httpx import Response
 
-from tests.conftest import SUPABASE_URL
+from tests.conftest import SUPABASE_URL, roster_user
 
 ADMIN_USERS_URL = f'{SUPABASE_URL}/auth/v1/admin/users'
 PROFILES_URL = f'{SUPABASE_URL}/rest/v1/user_profiles'
@@ -22,6 +22,13 @@ USER_ID = '11111111-2222-3333-4444-555555555555'
 OTHER_ID = '99999999-8888-7777-6666-555555555555'
 
 GOOD_PASSWORD = 'a-long-enough-password'
+
+
+
+@pytest.fixture(autouse=True)
+def other_is_a_member(policy_snapshot):
+    """Admins act only on members of their organisation."""
+    policy_snapshot.users[OTHER_ID] = roster_user(OTHER_ID, roles=['viewer'], email='other@allset.in')
 
 
 def profile_row(user_id=OTHER_ID, email='other@allset.in'):
@@ -95,12 +102,11 @@ def test_deactivated_admin_cannot_set_a_password(client, make_token, jwks_mock):
 
 # ── The happy path ───────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize('role', ['admin', 'tech'])
 @respx.mock
-def test_admin_and_tech_can_set_a_password(client, make_token, jwks_mock, role):
+def test_an_admin_can_set_a_password(client, make_token, jwks_mock):
     put, _ = mock_happy_path()
 
-    token = make_token(roles=[role])
+    token = make_token(roles=['admin'])
     response = client.post(
         f'/v1/admin/users/{OTHER_ID}/set-password',
         json={'new_password': GOOD_PASSWORD},
@@ -108,6 +114,19 @@ def test_admin_and_tech_can_set_a_password(client, make_token, jwks_mock, role):
     )
     assert response.status_code == 204
     assert GOOD_PASSWORD in put.calls.last.request.read().decode()
+
+
+@respx.mock
+def test_tech_cannot_set_a_password(client, make_token, jwks_mock):
+    """Decision 15: setting an admin's password was tech's way to become one."""
+    put, _ = mock_happy_path()
+    response = client.post(
+        f'/v1/admin/users/{OTHER_ID}/set-password',
+        json={'new_password': GOOD_PASSWORD},
+        headers=auth_header(make_token(roles=['tech'])),
+    )
+    assert response.status_code == 403
+    assert not put.called
 
 
 @respx.mock

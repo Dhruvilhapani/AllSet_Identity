@@ -14,7 +14,7 @@ import pytest
 import respx
 from httpx import Response
 
-from tests.conftest import SUPABASE_URL
+from tests.conftest import ALLSET, SUPABASE_URL, roster_user
 
 RPC = f'{SUPABASE_URL}/rest/v1/rpc'
 PROFILES_URL = f'{SUPABASE_URL}/rest/v1/user_profiles'
@@ -40,6 +40,12 @@ def sent(route):
     return json.loads(route.calls.last.request.content)
 
 
+@pytest.fixture(autouse=True)
+def other_is_a_member(policy_snapshot):
+    """OTHER is an AllSet member holding viewer, like profile()."""
+    policy_snapshot.users[OTHER] = roster_user(OTHER, roles=['viewer'], email='other@allset.in')
+
+
 # ── Who reaches the console ──────────────────────────────────────────────────
 
 @pytest.mark.parametrize('roles, status', [
@@ -52,8 +58,7 @@ def test_console_access_is_the_identity_console_permission(client, make_token, j
 
 def test_console_access_follows_the_roster_not_the_token(client, make_token, jwks_mock, policy_snapshot):
     token = make_token(roles=['tech'])
-    policy_snapshot.users[ME] = {'user_id': ME, 'email': 'me@allset.in', 'is_active': True,
-                                 'roles': ['viewer'], 'attributes': {}}
+    policy_snapshot.users[ME] = roster_user(ME, roles=['viewer'], email='me@allset.in')
     assert client.get('/v1/admin/roles', headers=auth(token)).status_code == 403
 
 
@@ -62,8 +67,8 @@ def test_console_access_follows_the_roster_not_the_token(client, make_token, jwk
 @respx.mock
 def test_user_detail_has_effective_access(client, make_token, jwks_mock, policy_snapshot):
     respx.get(PROFILES_URL).mock(return_value=Response(200, json=[profile(roles=['presales'])]))
-    policy_snapshot.users[OTHER] = {'user_id': OTHER, 'is_active': True, 'roles': ['presales'],
-                                    'attributes': {'broker_tools': {'desk': 'presales'}}}
+    policy_snapshot.users[OTHER] = roster_user(OTHER, roles=['presales'],
+                                               attributes={'broker_tools': {'desk': 'presales'}})
     body = client.get(f'/v1/admin/users/{OTHER}', headers=auth(make_token(roles=['admin']))).json()
     assert body['roles'] == ['presales']
     assert body['attributes'] == {'broker_tools': {'desk': 'presales'}}
@@ -71,10 +76,12 @@ def test_user_detail_has_effective_access(client, make_token, jwks_mock, policy_
 
 
 @respx.mock
-def test_users_can_be_filtered(client, make_token, jwks_mock):
+def test_users_can_be_filtered(client, make_token, jwks_mock, policy_snapshot):
     respx.get(PROFILES_URL).mock(return_value=Response(200, json=[
         profile(user_id='a', roles=['presales']), profile(user_id='b', roles=['viewer'], is_active=False),
     ]))
+    policy_snapshot.users['a'] = roster_user('a', roles=['presales'])
+    policy_snapshot.users['b'] = roster_user('b', roles=['viewer'], is_active=False)
     token = make_token(roles=['admin'])
     by_role = client.get('/v1/admin/users?role=presales', headers=auth(token)).json()['users']
     by_service = client.get('/v1/admin/users?service=cms', headers=auth(token)).json()['users']
@@ -86,9 +93,9 @@ def test_users_can_be_filtered(client, make_token, jwks_mock):
 
 @respx.mock
 def test_you_cannot_remove_your_own_console_access(client, make_token, jwks_mock):
-    respx.get(PROFILES_URL).mock(return_value=Response(200, json=[profile(user_id=ME, roles=['tech'])]))
+    respx.get(PROFILES_URL).mock(return_value=Response(200, json=[profile(user_id=ME, roles=['admin'])]))
     response = client.patch(f'/v1/admin/users/{ME}/roles', json={'roles': ['viewer']},
-                            headers=auth(make_token(roles=['tech'], user_id=ME)))
+                            headers=auth(make_token(roles=['admin'], user_id=ME)))
     assert response.status_code == 400
     assert 'console access' in response.json()['detail']
 
@@ -96,9 +103,11 @@ def test_you_cannot_remove_your_own_console_access(client, make_token, jwks_mock
 @respx.mock
 def test_the_last_active_admin_cannot_be_deactivated(client, make_token, jwks_mock, policy_snapshot):
     respx.get(PROFILES_URL).mock(return_value=Response(200, json=[profile(roles=['admin'])]))
-    policy_snapshot.users[OTHER] = {'user_id': OTHER, 'is_active': True, 'roles': ['admin'], 'attributes': {}}
+    policy_snapshot.users[OTHER] = roster_user(OTHER, roles=['admin'])
+    token = make_token(roles=['tech'])        # tech, but a platform admin: may manage, is no admin
+    policy_snapshot.users[ME]['is_platform_admin'] = True
     response = client.patch(f'/v1/admin/users/{OTHER}/status', json={'is_active': False},
-                            headers=auth(make_token(roles=['tech'])))
+                            headers=auth(token))
     assert response.status_code == 400
     assert 'last active admin' in response.json()['detail']
 
@@ -112,7 +121,7 @@ def test_attributes_are_set_through_the_sql_function(client, make_token, jwks_mo
                           json={'attributes': {'desk': 'sales'}}, headers=auth(make_token(roles=['admin'])))
     assert response.status_code == 200
     assert sent(route) == {'p_user_id': OTHER, 'p_service': 'broker_tools',
-                           'p_values': {'desk': 'sales'}, 'p_actor': ME}
+                           'p_values': {'desk': 'sales'}, 'p_actor': ME, 'p_tenant_id': ALLSET}
 
 
 @respx.mock
@@ -128,7 +137,7 @@ def test_a_refused_attribute_value_reads_as_400(client, make_token, jwks_mock):
 # ── Roles ────────────────────────────────────────────────────────────────────
 
 def test_roles_list_has_members_and_groups(client, make_token, jwks_mock, policy_snapshot):
-    policy_snapshot.users[OTHER] = {'user_id': OTHER, 'is_active': True, 'roles': ['sales'], 'attributes': {}}
+    policy_snapshot.users[OTHER] = roster_user(OTHER, roles=['sales'])
     body = client.get('/v1/admin/roles', headers=auth(make_token(roles=['admin']))).json()
     by_key = {r['key']: r for r in body['roles']}
     assert by_key['sales']['members'] == 1
@@ -143,8 +152,9 @@ def test_creating_a_role(client, make_token, jwks_mock, policy_snapshot):
 
     def upsert(request):
         body = json.loads(request.content)
-        policy_snapshot.roles[body['p_key']] = Role(body['p_key'], body['p_label'], body['p_description'],
-                                                    body['p_priority'], False, body['p_exclusive_group'])
+        policy_snapshot.policy(body['p_tenant_id']).roles[body['p_key']] = Role(
+            body['p_key'], body['p_label'], body['p_description'],
+            body['p_priority'], False, body['p_exclusive_group'])
         return Response(200, json={})
 
     route = respx.post(f'{RPC}/identity_upsert_role').mock(side_effect=upsert)
@@ -173,7 +183,8 @@ def test_updating_a_role_keeps_unsent_fields(client, make_token, jwks_mock):
                  json={'label': 'Sales desk'})
     assert sent(route) == {'p_key': 'sales', 'p_label': 'Sales desk',
                            'p_description': 'Own sales leads in Broker Tools',
-                           'p_priority': 80, 'p_exclusive_group': 'desk', 'p_actor': ME}
+                           'p_priority': 80, 'p_exclusive_group': 'desk', 'p_actor': ME,
+                           'p_tenant_id': ALLSET}
 
 
 @respx.mock
@@ -215,7 +226,7 @@ def test_saving_the_matrix_sends_the_expected_version(client, make_token, jwks_m
     assert response.status_code == 200
     assert response.headers['ETag'] == '"4"'
     assert sent(route) == {'p_service': 'cms', 'p_grants': grants, 'p_expected_version': 3,
-                           'p_actor': ME, 'p_allow_system': False}
+                           'p_actor': ME, 'p_allow_system': False, 'p_tenant_id': ALLSET}
 
 
 @respx.mock
@@ -236,12 +247,20 @@ def test_services_are_listed_with_counts(client, make_token, jwks_mock):
     assert services['cms']['resources'] == 4
 
 
+def platform_admin(make_token, policy_snapshot):
+    """An AllSet admin who is also platform staff: the shared catalogue and
+    keys are theirs alone."""
+    token = make_token(roles=['admin'])
+    policy_snapshot.users[ME]['is_platform_admin'] = True
+    return token
+
+
 @respx.mock
-def test_a_key_is_shown_once_and_only_its_hash_is_stored(client, make_token, jwks_mock):
+def test_a_key_is_shown_once_and_only_its_hash_is_stored(client, make_token, jwks_mock, policy_snapshot):
     route = respx.post(f'{RPC}/identity_create_service_key').mock(
         return_value=Response(200, json='5f0c6f0e-0000-0000-0000-000000000001'))
     body = client.post('/v1/admin/services/cms/keys', json={'label': 'prod'},
-                       headers=auth(make_token(roles=['admin']))).json()
+                       headers=auth(platform_admin(make_token, policy_snapshot))).json()
     stored = sent(route)
     assert len(body['key']) >= 40
     assert stored['p_key_hash'] == hashlib.sha256(body['key'].encode()).hexdigest()
@@ -250,14 +269,23 @@ def test_a_key_is_shown_once_and_only_its_hash_is_stored(client, make_token, jwk
 
 
 @respx.mock
-def test_service_detail_lists_keys_without_secrets(client, make_token, jwks_mock):
+def test_service_detail_lists_keys_without_secrets(client, make_token, jwks_mock, policy_snapshot):
     respx.get(KEYS_URL).mock(return_value=Response(200, json=[
         {'id': 'k1', 'key_prefix': 'abcdef', 'label': 'prod', 'created_at': '2026-10-12', 'created_by': ME,
          'revoked_at': None, 'identity_services': {'key': 'cms'}},
     ]))
-    body = client.get('/v1/admin/services/cms', headers=auth(make_token(roles=['admin']))).json()
+    body = client.get('/v1/admin/services/cms',
+                      headers=auth(platform_admin(make_token, policy_snapshot))).json()
     assert [r['key'] for r in body['resources']][:2] == ['app', 'property']
     assert body['keys'][0]['key_prefix'] == 'abcdef'
+
+
+@respx.mock
+def test_an_organisations_admin_sees_the_catalogue_but_no_keys(client, make_token, jwks_mock):
+    keys = respx.get(KEYS_URL).mock(return_value=Response(200, json=[]))
+    body = client.get('/v1/admin/services/cms', headers=auth(make_token(roles=['admin']))).json()
+    assert [r['key'] for r in body['resources']][:2] == ['app', 'property']
+    assert body['keys'] == [] and not keys.called
 
 
 def test_an_unknown_service_is_a_404(client, make_token, jwks_mock):

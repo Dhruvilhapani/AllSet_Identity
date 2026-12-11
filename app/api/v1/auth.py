@@ -17,6 +17,7 @@ from app import supabase_client
 from app.api.deps import Caller, current_caller
 from app.core import config, security
 from app.permissions import cache
+from app.permissions.catalogue import ALLSET_TENANT_ID
 from app.permissions.payload import build_apps, build_payload, identity_from_claims
 
 logger = logging.getLogger(__name__)
@@ -111,6 +112,11 @@ def _session_response(session: dict) -> dict:
         ) from exc
 
     snapshot = cache.current()
+    if snapshot.users.get(str(claims.get('sub'))) is None:
+        # Someone created since this instance last loaded the roster: load it
+        # now, or their first sign-in would show no organisation and no access.
+        cache.refresh_quietly()
+        snapshot = cache.current()
     identity = identity_from_claims(snapshot, claims)
     if not identity.full_name:
         identity = replace(identity, full_name=(user.get('user_metadata') or {}).get('full_name', ''))
@@ -181,7 +187,7 @@ def me(caller: Caller = Depends(current_caller)) -> dict:
     Returns exactly what /v1/introspect returns for the same token, so a
     frontend's UI gating and a backend's authorisation cannot drift apart.
     """
-    return build_payload(cache.current(), caller.identity)
+    return build_payload(cache.current(), caller.identity, caller.requested_org)
 
 
 @router.post('/password/change', status_code=status.HTTP_204_NO_CONTENT)
@@ -268,23 +274,26 @@ def list_roles() -> dict:
     """The role vocabulary, for populating admin UI role pickers.
 
     Served from the policy snapshot, so every frontend shows the roles admins
-    have defined in the console rather than a hardcoded copy.
+    have defined in the console rather than a hardcoded copy. Unauthenticated,
+    so it lists AllSet's roles only; another organisation's role names are its
+    own business. Consumers label roles from the payload's role_labels instead.
     """
     snapshot = cache.current()
-    roles = sorted(snapshot.roles.values(), key=lambda r: (r.priority, r.key))
+    policy = snapshot.policy(ALLSET_TENANT_ID)
+    roles = sorted(policy.roles.values(), key=lambda r: (r.priority, r.key))
     return {
         'roles': [
             {
                 'value': role.key,
                 'label': role.label,
                 'description': role.description,
-                'apps': [app for app, block in build_apps(snapshot, [role.key], is_active=True).items()
+                'apps': [app for app, block in build_apps(policy, [role.key], is_active=True).items()
                          if block['access']],
                 # What this role grants on its own. A user's actual access is
                 # the union across every role they hold.
-                'capabilities': build_apps(snapshot, [role.key], is_active=True),
+                'capabilities': build_apps(policy, [role.key], is_active=True),
             }
             for role in roles
         ],
-        'mutually_exclusive': snapshot.exclusive_groups(),
+        'mutually_exclusive': policy.exclusive_groups(),
     }

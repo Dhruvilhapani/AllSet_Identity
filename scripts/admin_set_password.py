@@ -1,7 +1,8 @@
 """Reset someone else's password, as an admin.
 
 For when a colleague has forgotten their password and cannot get in. You do not
-need their old password; you do need to be signed in as admin or tech.
+need their old password; you do need to be signed in as admin (tech may not, since
+decision 15).
 
     python scripts/admin_set_password.py darshil@allset.in
 

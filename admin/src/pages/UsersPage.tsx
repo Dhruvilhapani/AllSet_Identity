@@ -5,8 +5,8 @@ import { Link, useNavigate } from 'react-router-dom'
 import { RolePicker } from '../components/RolePicker'
 import { Badge, Button, ErrorBox, Loading, Modal, PageHeader, SelectInput, Table, TextInput } from '../components/ui'
 import { api } from '../lib/api'
-import { useRoles, useServices, useUsers } from '../lib/queries'
-import type { AdminUser } from '../lib/types'
+import { useConsoleMe, useRoles, useServices, useUsers } from '../lib/queries'
+import type { CreatedUser } from '../lib/types'
 
 export function UsersPage() {
   const [search, setSearch] = useState('')
@@ -18,6 +18,7 @@ export function UsersPage() {
   const users = useUsers({ role, service, active })
   const roles = useRoles()
   const services = useServices()
+  const canManage = useConsoleMe().data?.can_manage ?? false
 
   const shown = useMemo(() => {
     const needle = search.trim().toLowerCase()
@@ -29,8 +30,8 @@ export function UsersPage() {
 
   return (
     <>
-      <PageHeader title="Users" description="Everyone with an AllSet account, their roles, and which services they can use."
-        actions={<Button onClick={() => setAdding(true)}>Add user</Button>} />
+      <PageHeader title="Users" description="Everyone in this organisation, their roles, and which services they can use."
+        actions={canManage ? <Button onClick={() => setAdding(true)}>Add user</Button> : null} />
 
       <div className="mb-4 grid grid-cols-1 gap-3 md:grid-cols-4">
         <TextInput label="Search" placeholder="Name or email" value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -66,7 +67,9 @@ export function UsersPage() {
                   .map(([key]) => serviceName(key)).join(', ') || '—'}
               </td>
               <td className="px-4 py-2.5">
-                {u.is_active ? <Badge variant="green">Active</Badge> : <Badge variant="red">Inactive</Badge>}
+                {!u.is_active ? <Badge variant="red">Inactive</Badge>
+                  : u.membership_status === 'suspended' ? <Badge variant="red">Suspended</Badge>
+                    : <Badge variant="green">Active</Badge>}
               </td>
             </tr>
           ))}
@@ -94,13 +97,13 @@ function AddUserDialog({ open, onClose }: { open: boolean; onClose: () => void }
   const mismatch = repeat.length > 0 && password !== repeat
 
   const create = useMutation({
-    mutationFn: () => api.post<AdminUser>('/admin/users', {
+    mutationFn: () => api.post<CreatedUser>('/admin/users', {
       email: email.trim(), password, full_name: fullName.trim(), phone: phone.trim(), roles: selected,
     }),
     onSuccess: (user) => {
       void queryClient.invalidateQueries({ queryKey: ['users'] })
       close()
-      navigate(`/users/${user.user_id}`)
+      navigate(`/users/${user.user_id}`, { state: { joinedWithExistingLogin: user.password_ignored } })
     },
   })
 
@@ -123,6 +126,8 @@ function AddUserDialog({ open, onClose }: { open: boolean; onClose: () => void }
       <form id="add-user-form" onSubmit={submit} className="space-y-4">
         <p className="text-sm text-gray-600">
           No email is sent. Hand the password over privately; they can change it after signing in.
+          Someone who already has an AllSet login, in another organisation, only joins this one with these
+          roles: they keep their own password, name and phone.
         </p>
         <TextInput label="Email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
         <TextInput label="Password" type="password" autoComplete="new-password" required value={password}

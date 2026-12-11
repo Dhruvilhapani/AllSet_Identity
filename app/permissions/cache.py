@@ -17,7 +17,7 @@ import time
 import httpx
 
 from app.core import config
-from app.permissions.snapshot import Snapshot
+from app.permissions.snapshot import Snapshot, SnapshotOutdated
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +58,13 @@ def _fetch() -> Snapshot:
         data = response.json()
     except ValueError as exc:
         raise PolicyUnavailable('policy snapshot was not JSON') from exc
-    return Snapshot.from_json(data, loaded_at=started)
+    try:
+        return Snapshot.from_json(data, loaded_at=started)
+    except SnapshotOutdated as exc:
+        # This code needs db/006_tenancy.sql. Serving the old shape would give
+        # nobody an organisation, so fail closed and say why.
+        logger.error('%s', exc)
+        raise PolicyUnavailable('policy snapshot predates organisations') from exc
 
 
 def refresh() -> Snapshot:

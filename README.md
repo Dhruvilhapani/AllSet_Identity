@@ -142,28 +142,51 @@ Keys are accepted from `ALLSET_SERVICE_KEY` (shared, identifies no service),
 `ALLSET_SERVICE_KEYS` (named) and keys generated in the console (stored hashed).
 
 **Admin** — requires the `identity.console.use` permission (`admin` and `tech`
-in the seed). The console at `/admin` is the main client:
+in the seed) in the organisation the request acts in (`X-AllSet-Org`, else the
+caller's default). The console at `/admin` is the main client. Reading, and
+suspending or reactivating a member, needs only that; every other write needs
+the organisation's superuser role (`admin`) or a platform admin, so `tech`
+cannot set an admin's password or grant itself more. The service catalogue and
+keys are shared by every organisation and need a platform admin. A login
+(password, name, phone, active) belongs to every organisation its person is
+in: an organisation's admins change it only for someone in theirs alone.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET, POST | `/v1/admin/users` | List (filters `role`, `service`, `active`); create with the password the admin chose. Nothing is emailed. |
+| GET | `/v1/admin/me` | What the console may offer the caller here: `can_manage`, `is_platform_admin`. |
+| GET, POST | `/v1/admin/users` | The organisation's members (filters `role`, `service`, `active`); create with the password the admin chose. Nothing is emailed. An email that already has a login only gains the membership and roles (`password_ignored: true`); a member already there is a 409. |
 | GET, PATCH | `/v1/admin/users/{id}` | Detail with effective access per service; edit name and phone. |
 | PATCH | `/v1/admin/users/{id}/roles` | Replace roles. Revokes the target's sessions. You cannot remove your own console access. |
 | PUT | `/v1/admin/users/{id}/attributes/{service}` | Per-service attributes, such as Broker Tools' desk. |
-| PATCH | `/v1/admin/users/{id}/status` | Revokes the target's sessions on deactivation. The last active admin cannot be deactivated. |
+| PATCH | `/v1/admin/users/{id}/membership` | `{"status": "active"\|"suspended"}` in this organisation only; `tech` may. Not yourself, not the last active admin. |
+| PATCH | `/v1/admin/users/{id}/status` | The login itself, in every organisation. Revokes the target's sessions on deactivation. The last active admin cannot be deactivated. |
 | POST | `/v1/admin/users/{id}/reset-password` | Emails a set-password link. |
 | POST | `/v1/admin/users/{id}/set-password` | Sets a password outright, no old password needed. Revokes the target's sessions. |
 | GET, POST | `/v1/admin/roles` | List with member counts; create. |
 | PATCH, DELETE | `/v1/admin/roles/{key}` | Edit (the key never changes); delete is refused while anyone holds the role. |
 | GET, POST | `/v1/admin/services` | List; register a service. |
-| GET, PATCH | `/v1/admin/services/{key}` | Catalogue with retired items, and keys; rename, deactivate. |
+| GET, PATCH | `/v1/admin/services/{key}` | Catalogue with retired items, and keys (platform admins only); rename, deactivate. |
 | DELETE | `/v1/admin/services/{key}/resources/{resource}` | Remove a retired resource and its grants. |
 | GET, PUT | `/v1/admin/services/{key}/grants` | The matrix. PUT needs `If-Match` with the version from GET; 409 if someone else saved first. |
 | POST, DELETE | `/v1/admin/services/{key}/keys[/{id}]` | Generate (plaintext shown once) or revoke a service key. |
 | POST | `/v1/admin/audit/search` | Every change, newest first; filters in the body, so no email in the URL. |
 
-Every write goes through a SQL function in `db/004_permissions.sql` that records
-an audit row in the same transaction.
+**Platform** — platform admins only (`user_profiles.is_platform_admin`, set
+from the SQL editor). The console's Organisations page is the client:
+
+| Method | Path | Notes |
+|---|---|---|
+| GET, POST | `/v1/platform/organizations` | List with members and features, and the features there are; create with its first admin. A new organisation gets the seed roles and grants without Tech, limited to live catalogue items. An admin email that already has a login only joins (`password_ignored: true`). |
+| PATCH | `/v1/platform/organizations/{id}` | Rename; suspend or reactivate (its members are refused, `org_suspended`). AllSet cannot be suspended. |
+| PUT | `/v1/platform/organizations/{id}/features` | `{"features": {"deals": true, ...}}`; unnamed features keep their setting. |
+| GET, POST, DELETE | `/v1/platform/organizations/{id}/ingest-keys[/{key_id}]` | Keys the telephony platform sends with this organisation's calls; plaintext shown once, only the SHA-256 stored. |
+
+Everything inside an organisation is `/v1/admin` with `X-AllSet-Org` naming
+it: platform admins open any organisation as its superuser, and those audit
+rows are marked `via_platform`.
+
+Every write goes through a SQL function in `db/004_permissions.sql` (and, for
+organisations, `006`-`008`) that records an audit row in the same transaction.
 
 ### The introspect status-code contract
 
@@ -250,6 +273,10 @@ rather than stubbed.
    db/003_revoke_sessions.sql
    db/004_permissions.sql      (the identity_* permission tables and functions)
    db/005_seed_permissions.sql (initial roles, catalogues and grants)
+   db/006_tenancy.sql          (organisations; AllSet owns everything above)
+   db/007_member_status.sql    (suspend or reactivate a member in one organisation)
+   db/008_organisations.sql    (create and switch organisations, ingest keys, via_platform)
+   db/009_organisation_lookups.sql (a new organisation gets its own lookups from each service)
    ```
    `001`-`003` add `user_profiles`, alongside the 14 tables the leads schema
    already has, plus `identity_set_updated_at()`, `custom_access_token_hook()`
@@ -260,7 +287,31 @@ rather than stubbed.
    existing role assignments and Broker Tools desks.
 
    All of these are safe to re-run. `005` never overwrites a catalogue a
-   service has pushed or grants an admin has edited.
+   service has pushed or grants an admin has edited. Once `006` is applied,
+   re-run only `005` onwards: `006` replaces `004`'s functions with ones
+   that take the organisation, and a re-run of `004` would bring the old ones
+   back. Likewise re-run `008` after any re-run of `006`, which would bring back
+   an `identity_audit` that does not mark `via_platform`, and `009` after any
+   re-run of `008`, which would bring back an `identity_create_organization`
+   that gives the new organisation no lookups.
+
+   **Organisations (`006`).** On an existing project, apply `006` **before**
+   deploying the code that needs it: that code refuses a snapshot without
+   organisations (introspect answers 503), while the running version keeps
+   working after `006` because the snapshot still carries the fields it reads
+   and every changed function defaults to AllSet. `006` creates AllSet
+   (`a1150000-0000-4000-8000-000000000001`, the same in every environment),
+   makes every existing user a member with AllSet as their default, and gives
+   AllSet every existing role, grant and desk and every feature. Rehearsed on
+   a restored dev dump: about half a second, and every user's access resolved
+   identically before and after.
+
+   Platform staff, who may open any organisation and alone manage the shared
+   service catalogue and keys, are set only from the SQL editor, never through
+   the API. Set AllSet's own administrators before deploying the console
+   that needs it, or nobody can generate a service key:
+   `select identity_set_platform_admin('<user id>', true, '<your user id>');`
+   (audited as `user.platform_admin`).
 
    **On an existing project** (dev or prod, which have separate Supabase
    projects): apply `004`, then `005`, then re-apply `002` (it now stamps the
@@ -328,7 +379,7 @@ Three paths, for three different situations:
 | Situation | Use |
 |---|---|
 | You know your password and want a new one | Broker Tools, either the **key icon in the sidebar** once signed in, or **Change your password** on the sign-in screen. Both ask for the current password; no email or OTP involved. |
-| Someone has forgotten theirs entirely | **Change password** on their page in the admin console, or `scripts/admin_set_password.py` — both run as you, need admin or tech, and need no old password and no service-role key. |
+| Someone has forgotten theirs entirely | **Change password** on their page in the admin console, or `scripts/admin_set_password.py` — both run as you, need admin (or a platform admin, for someone who is in other organisations too), and need no old password and no service-role key. |
 | Nobody can log in at all | `scripts/set_password.py` — straight to Supabase with the service-role key. The bootstrap path for the first admin, and the one that still works when this service is down. |
 
 **Password UI lives only in Broker Tools.** The CMS admin panel signs in with the
