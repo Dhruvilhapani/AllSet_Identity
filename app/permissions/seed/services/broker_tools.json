@@ -5,7 +5,7 @@
   "resources": {
     "lead": {
       "label": "Leads",
-      "actions": ["create", "read", "update", "assign", "sync"],
+      "actions": ["create", "read", "update", "assign", "sync", "reopen"],
       "scopes": {
         "own_presales": "Own leads (pre-sales owner)",
         "own_sales": "Own leads (sales owner)"

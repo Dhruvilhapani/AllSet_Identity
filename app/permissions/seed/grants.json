@@ -3,6 +3,8 @@
     "Initial grants: service -> role -> resource -> action -> scopes.",
     "\"*\" as an action means every action the resource declares.",
     "admin is a superuser and needs no grants. These reproduce what each service enforces today",
+    "broker_tools lead.reopen (a Won, Lost or Disqualified lead back to Open) is admin only, so",
+    "tech and lead_manager list their lead actions instead of \"*\".",
     "(see docs/ARCHITECTURE_ADMIN.md); tests/test_permissions_equivalence.py pins the legacy flags."
   ],
   "identity": {
@@ -46,7 +48,7 @@
   "broker_tools": {
     "tech": {
       "app": {"use": ["all"]},
-      "lead": {"*": ["all"]},
+      "lead": {"create": ["all"], "read": ["all"], "update": ["all"], "assign": ["all"], "sync": ["all"]},
       "lead_note": {"*": ["all"]},
       "lead_call": {"*": ["all"]},
       "lead_requirement": {"*": ["all"]},
@@ -65,7 +67,7 @@
     },
     "lead_manager": {
       "app": {"use": ["all"]},
-      "lead": {"*": ["all"]},
+      "lead": {"create": ["all"], "read": ["all"], "update": ["all"], "assign": ["all"], "sync": ["all"]},
       "lead_note": {"*": ["all"]},
       "lead_call": {"*": ["all"]},
       "lead_requirement": {"*": ["all"]},

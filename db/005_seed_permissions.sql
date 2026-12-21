@@ -47,7 +47,8 @@ select public.identity_apply_manifest('broker_tools', $json${
         "read",
         "update",
         "assign",
-        "sync"
+        "sync",
+        "reopen"
       ],
       "scopes": {
         "own_presales": "Own leads (pre-sales owner)",
